@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A local guide to GMGN wallet login: one Phantom signature opens hosted wallets for Solana and Ethereum.">
+  <title>GMGN wallet login guide</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#top">Skip to the guide</a>
+  <p class="banner">Local guide on this computer. The GMGN site is <a href="https://gmgn.ai" target="_blank" rel="noopener noreferrer">gmgn.ai</a>. This page has nowhere to enter a seed phrase.</p>
+  <header class="topbar">
+    <a class="brand" href="#top"><b>GB</b><span>Wallet login</span></a>
+    <nav>
+      <a href="#stage">Watch it</a>
+      <a href="#lab">Practice</a>
+      <a href="#after">After login</a>
+    </nav>
+  </header>
+
+  <main id="top">
+    <section class="hero wrap">
+      <p class="eyebrow">GMGN · Solana and Ethereum</p>
+      <h1>One Phantom approval covers both chains.</h1>
+      <p class="lede">Phantom holds Solana and Ethereum in the same wallet. On gmgn.ai you approve one Solana sign-in message. GMGN then opens the account and creates a hosted Solana wallet plus an EVM wallet for Ethereum, Base, and BNB Chain. This guide plays that sequence, then lets Phantom sign a practice message for this page.</p>
+      <div class="hero-actions">
+        <button type="button" id="play-hero" class="primary">Play the login</button>
+        <button type="button" id="jump-lab" class="ghost">Practice the signature</button>
+        <a class="ghost linkish" href="https://gmgn.ai" target="_blank" rel="noopener noreferrer">Open gmgn.ai</a>
+      </div>
+    </section>
+
+    <section class="wrap" aria-labelledby="who-title">
+      <h2 id="who-title">Who does what</h2>
+      <div class="table-wrap">
+        <table>
+          <caption class="sr-only">Steps you take and steps GMGN takes during wallet login</caption>
+          <thead>
+            <tr>
+              <th scope="col">Moment</th>
+              <th scope="col">You</th>
+              <th scope="col">GMGN</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Open</th>
+              <td data-label="You">In Phantom, turn Ethereum on under Settings, then Active Networks. On gmgn.ai choose Log in or Connect, then Phantom.</td>
+              <td data-label="GMGN">Shows the login choices.</td>
+            </tr>
+            <tr>
+              <th scope="row">Connect</th>
+              <td data-label="You">Confirm the account in the wallet.</td>
+              <td data-label="GMGN">Receives the public address.</td>
+            </tr>
+            <tr>
+              <th scope="row">Sign</th>
+              <td data-label="You">Approve the sign-in message. It spends no gas and moves no tokens.</td>
+              <td data-label="GMGN">Names gmgn.ai, your address, and a one-time value in that message.</td>
+            </tr>
+            <tr>
+              <th scope="row">Check</th>
+              <td data-label="You">Stay on the approval until it completes.</td>
+              <td data-label="GMGN">Accepts the login when the signature matches that address.</td>
+            </tr>
+            <tr>
+              <th scope="row">Finish</th>
+              <td data-label="You">Land in the terminal.</td>
+              <td data-label="GMGN">Creates the account, starts the session, and generates a Solana wallet plus one EVM address for Ethereum, Base, and BNB Chain.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="wrap paths" aria-label="Two ways to use a wallet">
+      <article class="card">
+        <p class="eyebrow">Path A</p>
+        <h2>Log in with Phantom</h2>
+        <p>Phantom proves the Solana address. GMGN then creates the hosted Solana wallet and the hosted Ethereum wallet on that same account. Anti-MEV and automation live there.</p>
+        <p>Stay with Phantom. A MetaMask login, or a Telegram login, is a second GMGN account with its own balance. The first login is the sign-up.</p>
+      </article>
+      <article class="card">
+        <p class="eyebrow">Path B</p>
+        <h2>Trade with Wallet</h2>
+        <p>Choose Trade with Wallet when each swap should be signed in Phantom. Funds stay in that wallet. Phantom can sign Solana and, once Ethereum is enabled, Ethereum too.</p>
+        <p>That path does not create the hosted account, so Anti-MEV and automated orders stay with a login from path A. Follow and watchlist data follow the login you used.</p>
+      </article>
+    </section>
+
+    <section id="stage" class="wrap stage" aria-labelledby="stage-title">
+      <div class="stage-head">
+        <div>
+          <p class="eyebrow">Watch the login</p>
+          <h2 id="stage-title">From the click to the account</h2>
+        </div>
+        <p class="fine">Solana stays on in Phantom. Ethereum is the switch under Settings, then Active Networks.</p>
+      </div>
+      <div class="meter" aria-hidden="true"><span id="meter-bar"></span></div>
+      <div class="stage-grid">
+        <div>
+          <p id="step-count" class="eyebrow">Step 1 of 6</p>
+          <ol id="steps"></ol>
+          <div class="transport">
+            <button type="button" id="back" class="ghost">Back</button>
+            <button type="button" id="play" class="primary">Play</button>
+            <button type="button" id="next" class="ghost">Next</button>
+          </div>
+          <p class="fine">Arrow keys move one step. Play runs the six steps on its own.</p>
+        </div>
+        <div id="mock" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section id="lab" class="wrap lab" aria-labelledby="lab-title">
+      <div>
+        <p class="eyebrow">Practice with Phantom</p>
+        <h2 id="lab-title">Sign the same kind of message here</h2>
+        <ol class="plain">
+          <li>Connect Phantom. It shares the public address.</li>
+          <li>Approve the practice message. Phantom binds it to this page’s domain.</li>
+          <li>This page checks the Ed25519 signature and keeps the result on screen.</li>
+        </ol>
+        <p>The check runs in this page. A GMGN session starts when you approve the prompt on gmgn.ai, where the domain line reads gmgn.ai.</p>
+        <p class="fine">The practice signature is the Solana proof Phantom gives gmgn.ai. That one approval is what opens the Ethereum wallet too.</p>
+      </div>
+      <div class="lab-panel">
+        <p id="lab-status" role="status">Phantom is not connected.</p>
+        <div class="address-row">
+          <p id="lab-address" class="mono"></p>
+          <button type="button" id="copy" class="ghost" hidden>Copy address</button>
+        </div>
+        <div class="lab-actions">
+          <button type="button" id="connect" class="primary">Connect Phantom</button>
+          <button type="button" id="sign" class="primary" hidden>Sign practice message</button>
+          <button type="button" id="disconnect" class="ghost" hidden>Disconnect</button>
+        </div>
+        <pre id="lab-message" hidden></pre>
+        <dl id="lab-result" hidden></dl>
+        <p id="lab-next" class="fine" hidden>The signature matches. On gmgn.ai, that same approve click is what starts the session.</p>
+        <p id="lab-error" class="error" hidden></p>
+      </div>
+    </section>
+
+    <section id="after" class="wrap after" aria-labelledby="after-title">
+      <h2 id="after-title">After the account exists</h2>
+      <ol class="after-list">
+        <li>Bind Google Authenticator in Settings before a deposit. Withdrawals require it. Re-binding later holds withdrawals for 24 hours, so keep the secret key offline.</li>
+        <li>Deposit SOL into the hosted Solana wallet and ETH into the hosted EVM wallet. Tokens that sit in Phantom stay there until you send them. An empty GMGN balance on a fresh login means those hosted wallets are new. Ethereum, Base, and BNB Chain share the one EVM address. Only the network changes.</li>
+        <li>Next time, choose Phantom again. A MetaMask or Telegram login opens a different account, with its own UID in Settings.</li>
+        <li>On a new device, import that same wallet account first. GMGN then opens the same hosted account. Export of the hosted keys is turned off, so funds leave through the site’s withdrawal flow.</li>
+        <li>If gmgn.ai shows “Just a moment”, wait for the Cloudflare check, then log in. Type the address yourself.</li>
+      </ol>
+      <p><a class="primary linkish" href="https://gmgn.ai" target="_blank" rel="noopener noreferrer">Open gmgn.ai and approve the wallet there</a></p>
+    </section>
+  </main>
+
+  <footer class="wrap foot">
+    <p>Diagram and steps follow GMGN’s public Connect Phantom tutorial: a message signature, then hosted wallets per chain. Official write-up: <a href="https://docs.gmgn.ai/index/tg-wallet-connect-tg-multi-wallet-system" target="_blank" rel="noopener noreferrer">docs.gmgn.ai</a>.</p>
+  </footer>
+
+  <script src="vendor/nacl.min.js"></script>
+  <script src="base58.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

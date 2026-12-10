@@ -1,0 +1,21 @@
+---
+description: Push codebase updates to the GitHub repo
+alwaysApply: true
+---
+
+# Push updates to GitHub
+
+After you change project files, commit the change and push it to `https://github.com/NeverSMILE0825/GB.git` so the GitHub repo shows the latest code.
+
+- Remote: `origin` → `https://github.com/NeverSMILE0825/GB.git`
+- Push the current branch. Use `git push -u origin HEAD` only when the branch has no upstream.
+- Use the GitHub account `NeverSMILE0825` for this repo. If push is rejected for permissions, switch the active GitHub CLI account to `NeverSMILE0825` and push again.
+- Write a short commit message that says why the change was made.
+- Leave out secrets: `.env`, credentials, seed phrases, and private keys.
+- Do not force-push, skip hooks, or change git config.
+
+```powershell
+git add index.html styles.css app.js
+git commit -m "Explain the Phantom login path for both chains."
+git push
+```
