@@ -518,6 +518,7 @@ function createDesk() {
   let running = false;
   let batchRunning = false;
   let loginRunning = false;
+  let urlMoving = false;
   let lastCreate = null;
   let lastLoginBatch = null;
   let lastVisitBatch = null;
@@ -974,11 +975,100 @@ function createDesk() {
     }
   }
 
-  async function watch(url) {
-    target = parseTarget(url);
-    await readViewers();
+  async function moveVisit(id, pageTarget) {
+    const visit = walletRuntime(id);
+    if (!visit.keep || !visit.cdp) return;
+    const started = Date.now();
+    visit.status = "starting";
+    visit.url = pageTarget.page;
+    visit.alive = false;
+    visit.added = 0;
+    visit.increaseMs = null;
+    visit.roseAt = 0;
+    visit.fellAt = 0;
+    visit.before = null;
+    visit.after = null;
+    visit.detail = "Opening the updated url";
     emit();
-    return { visiting: viewers.visiting, lurkers: viewers.lurkers, traders: viewers.traders };
+    try {
+      await visit.cdp.call("Page.navigate", { url: pageTarget.page });
+      if (!visit.keep) return;
+      const ids = await waitForIds(visit.cdp);
+      if (!visit.keep) return;
+      const prepared = sessionReady(visit);
+      const sameSession = prepared && ids.device === visit.params.device_id && ids.fp === visit.params.fp_did;
+      visit.cookieFile = visit.cookieFile || path.join(os.tmpdir(), "gmgn-dash-" + id + ".cookies");
+      const key = keyFor(id);
+      if (!sameSession) {
+        visit.params = {
+          device_id: ids.device,
+          tab_id: ids.tab || crypto.randomBytes(8).toString("hex"),
+          fp_did: ids.fp,
+          client_id: CLIENT,
+          from_app: "gmgn",
+          app_ver: APP_VER,
+          tz_name: "America_New_York",
+          tz_offset: "-18000",
+          app_lang: "en-US",
+          os: "web",
+          uuid: crypto.randomBytes(8).toString("hex")
+        };
+        visit.detail = "Signing in with Phantom";
+        emit();
+        const loginStarted = Date.now();
+        visit.tokens = await loginPhantom(key, visit.params, visit.cookieFile, pageTarget.page);
+        visit.loginMs = Date.now() - loginStarted;
+      }
+      if (!visit.keep) return;
+      await attachLogin(visit.cdp, { access: visit.tokens.access, address: key.address, slot: id }, pageTarget);
+      visit.visitMs = Date.now() - started;
+      visit.alive = true;
+      visit.subscribedAt = Date.now();
+      visit.openedAt = Date.now();
+      visit.status = "holding";
+      visit.detail = sameSession ? "Saved login is on the updated url." : "Signed in on the updated url.";
+      armRefresh(id);
+      queueStamp();
+      emit();
+    } catch (error) {
+      if (!visit.keep) return;
+      console.error("visit " + id + " " + (error.message || String(error)).slice(0, 180));
+      stopVisit(id, "error", error.message || "Could not open the updated url");
+      emit();
+    }
+  }
+
+  async function watch(url, movePages) {
+    const next = parseTarget(url);
+    const same = !!(target && target.page === next.page);
+    if (movePages && (batchRunning || loginRunning || urlMoving)) {
+      throw new Error("Wait until the current pages finish, then set the url.");
+    }
+    target = next;
+    const ids = [];
+    if (movePages && !same) {
+      maxViewers = null;
+      viewers = { visiting: null, lurkers: null, traders: null, max: null, at: 0, error: "" };
+      for (const [id, visit] of runtime) {
+        if (visit.keep && visit.cdp) ids.push(id);
+      }
+    }
+    if (ids.length) {
+      urlMoving = true;
+      pool(ids, VISIT_SLOTS, (id) => moveVisit(id, next)).catch(() => {}).finally(() => {
+        urlMoving = false;
+        emit();
+      });
+    }
+    readViewers().then(() => emit()).catch(() => emit());
+    emit();
+    return {
+      visiting: viewers.visiting,
+      lurkers: viewers.lurkers,
+      traders: viewers.traders,
+      page: next.page,
+      moving: ids.length
+    };
   }
 
   async function loginOne(id) {
@@ -1052,6 +1142,7 @@ function createDesk() {
 
   function startVisits(url, count) {
     if (batchRunning) throw new Error("A visit batch is already running");
+    if (urlMoving) throw new Error("Pages are moving to the new url.");
     target = parseTarget(url);
     const n = Math.max(1, Math.min(MAX_LIVE, Number(count) || 1));
     if (liveCount() + n > MAX_LIVE) throw new Error("Too many visits are already open");
@@ -1232,8 +1323,8 @@ function createDesk() {
   async function autoTick() {
     if (!auto.on) return;
     try {
-      if (batchRunning || loginRunning) {
-        auto.detail = "Waiting for pages that are already opening.";
+      if (batchRunning || loginRunning || urlMoving) {
+        auto.detail = urlMoving ? "Waiting while pages open the updated url." : "Waiting for pages that are already opening.";
         return;
       }
       const sample = await readViewers();

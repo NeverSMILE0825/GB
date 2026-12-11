@@ -74,7 +74,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === "POST" && url.pathname === "/api/watch") {
       const body = await readBody(req);
-      return send(res, 200, JSON.stringify(await desk.watch(body.url)));
+      return send(res, 200, JSON.stringify(await desk.watch(body.url, body.move)));
     }
     if (req.method === "POST" && url.pathname === "/api/logins") {
       const body = await readBody(req);

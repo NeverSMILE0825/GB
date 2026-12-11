@@ -256,7 +256,26 @@ async function refreshViewers() {
   try { await post("/api/watch", { url: $("target-url").value }); } catch (error) { /* the visit form reports url errors */ }
 }
 
-$("target-url").addEventListener("change", refreshViewers);
+async function setUrl() {
+  const button = $("set-url");
+  button.disabled = true;
+  try {
+    const result = await post("/api/watch", { url: $("target-url").value, move: true });
+    sessionPeak = null;
+    notify(result.moving ? "URL set. Moving " + result.moving + " visits." : "URL set.", true);
+  } catch (error) {
+    notify(error.message || "Could not set the url.", false);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+$("set-url").addEventListener("click", setUrl);
+$("target-url").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  setUrl();
+});
 
 let toastTimer = null;
 
