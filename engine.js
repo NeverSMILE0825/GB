@@ -924,7 +924,23 @@ function createDesk() {
       const batchStarted = Date.now();
       await pool(ids, VISIT_SLOTS, async (id) => {
         pending = pending.filter((item) => item !== id);
-        await openCountedPage(id, true);
+        let timer;
+        let finished = false;
+        try {
+          await Promise.race([
+            openCountedPage(id, true).finally(() => { finished = true; }),
+            new Promise((_, reject) => {
+              timer = setTimeout(() => {
+                if (!finished) reject(new Error("visit timed out"));
+              }, 60000);
+            })
+          ]);
+        } catch (error) {
+          const visit = walletRuntime(id);
+          if (visit.keep) stopVisit(id, "error", error.message || "Visit timed out");
+        } finally {
+          clearTimeout(timer);
+        }
       });
       const times = ids.map((id) => walletRuntime(id).visitMs).filter((ms) => ms != null);
       lastVisitBatch = { count: times.length, ms: Date.now() - batchStarted, avgMs: average(times) };
