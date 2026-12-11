@@ -97,10 +97,27 @@ main {
   padding: 24px 0 48px;
 }
 
+.hero {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
 .stats {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 12px;
+}
+
+.peak {
+  background: #222918;
+  border-color: rgba(223, 245, 106, 0.55);
+}
+
+.peak strong {
+  color: var(--lime);
+  font-size: 4.5rem;
 }
 
 .stats.perf {
@@ -108,19 +125,23 @@ main {
   margin-top: 12px;
 }
 
-.stats article, .panel, .board {
+.hero article, .stats article, .panel, .board {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 16px;
 }
 
-.stats article { padding: 16px 16px 14px; }
-.stats p, .stats small, .panel p { margin: 0; color: var(--muted); }
-.stats strong {
+.hero article, .stats article { padding: 16px 16px 14px; }
+.hero p, .hero small, .stats p, .stats small, .panel p { margin: 0; color: var(--muted); }
+.hero strong, .stats strong {
   display: block;
   margin: 6px 0 4px;
   font-size: 2rem;
   letter-spacing: -0.04em;
+}
+.hero .peak strong {
+  color: var(--lime);
+  font-size: 4.5rem;
 }
 .stats .good strong { color: var(--good); }
 .stats .bad strong { color: var(--bad); }
@@ -214,6 +235,7 @@ th { position: sticky; top: 0; background: #1c241b; font-size: 0.78rem; letter-s
 }
 
 @media (max-width: 980px) {
-  .stats, .stats.perf, .panels, .split { grid-template-columns: 1fr; }
+  .hero, .stats, .stats.perf, .panels, .split { grid-template-columns: 1fr 1fr; }
+  .hero .peak strong { font-size: 3.2rem; }
   .top { flex-wrap: wrap; }
 }

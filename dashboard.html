@@ -14,12 +14,20 @@
   </header>
 
   <main>
-    <section class="stats" aria-label="Current status">
+    <section class="hero" aria-label="Viewer count">
+      <article class="peak">
+        <p>Max viewers</p>
+        <strong id="stat-max">–</strong>
+        <small id="stat-max-sub">Highest count reached</small>
+      </article>
       <article>
         <p>Viewers now</p>
         <strong id="stat-viewers">–</strong>
         <small id="stat-viewers-sub">Waiting for a target url</small>
       </article>
+    </section>
+
+    <section class="stats" aria-label="Current status">
       <article>
         <p>Wallets</p>
         <strong id="stat-wallets">0</strong>
@@ -77,7 +85,7 @@
 
       <form id="visit-form" class="panel">
         <h2>Hold a token visit</h2>
-        <p>Each wallet signs in as Phantom and keeps its own connection. No browser window is opened. The session stays up, refreshes the login, and reconnects if the link drops.</p>
+        <p>Each wallet signs in as Phantom on its own token page and leaves that page connected. The page stays in the background, so the extra viewer is the one GMGN keeps. Max viewers is the highest count reached.</p>
         <label for="target-url">Target url</label>
         <input id="target-url" name="url" type="url" required value="https://gmgn.ai/eth/token/0x058fb4f190e88e0adf2167eb72a9fcb708b435cc" spellcheck="false">
         <label for="visit-count">Wallets to connect</label>

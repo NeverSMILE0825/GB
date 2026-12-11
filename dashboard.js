@@ -50,8 +50,8 @@ function ms(value) {
 function viewersCell(wallet) {
   if (wallet.before == null) return "–";
   const after = wallet.after == null ? "…" : String(wallet.after);
-  const delta = wallet.delta == null ? "" : (wallet.delta > 0 ? " +" + wallet.delta : " " + wallet.delta);
-  return wallet.before + " → " + after + delta;
+  const own = wallet.added || 0;
+  return wallet.before + " → " + after + (own > 0 ? " +" + own : "");
 }
 
 function visible(wallet) {
@@ -63,10 +63,18 @@ function visible(wallet) {
   return true;
 }
 
+let sessionPeak = null;
+
 function render(snap) {
   state.snap = snap;
   const viewers = snap.viewers || {};
+  const seen = [sessionPeak, viewers.max, viewers.visiting].filter((value) => typeof value === "number");
+  sessionPeak = seen.length ? Math.max(...seen) : null;
   $("stat-viewers").textContent = viewers.visiting == null ? "–" : String(viewers.visiting);
+  $("stat-max").textContent = sessionPeak == null ? "–" : String(sessionPeak);
+  $("stat-max-sub").textContent = viewers.visiting == null
+    ? "Highest count reached"
+    : "Now " + viewers.visiting + " · highest " + sessionPeak;
   $("stat-viewers-sub").textContent = viewers.error
     ? viewers.error
     : (viewers.lurkers == null ? "Waiting for a target url" : "Lurkers " + viewers.lurkers + " · traders " + viewers.traders);

@@ -1,13 +1,14 @@
 "use strict";
 
 // Wallet keys stay in data/wallets.json. Nothing in this module returns a secret.
-// Each visit is a Phantom login on its own connection: heartbeat, resubscribe,
-// reconnect, and token refresh. No browser window is opened.
+// Each visit is a Phantom login on its own token page. A plain socket is only
+// counted for about half a minute and only adds one viewer, so the page stays
+// open in the background and keeps its own heartbeat.
 
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
-const { execFile } = require("child_process");
+const { execFile, execFileSync, spawn } = require("child_process");
 const os = require("os");
 const { Worker } = require("worker_threads");
 const nacl = require("./vendor/nacl.min.js");
@@ -19,10 +20,11 @@ const ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const CLIENT = "gmgn_web_20261210-1795-35c2c211";
 const APP_VER = "20261210-1795-35c2c211";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const CHROME = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
 const MAX_CREATE = 1000;
-const MAX_LIVE = 200;
-const LOGIN_CONCURRENCY = 6;
-const WATCH_MS = 10000;
+const MAX_LIVE = 20;
+const WATCH_MS = 20000;
+const HEADLESS = false;
 
 function b58encode(source) {
   const digits = [0];
@@ -200,6 +202,129 @@ function deviceParams() {
   };
 }
 
+function killPid(pid) {
+  if (!pid) return;
+  try {
+    execFileSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
+  } catch (error) { /* already gone */ }
+}
+
+function openPage(port, profile, page) {
+  const args = [];
+  if (HEADLESS) args.push("--headless=new");
+  else args.push("--window-position=40,40");
+  args.push(
+    "--remote-debugging-port=" + port,
+    "--user-data-dir=" + profile,
+    "--disable-gpu",
+    "--disable-extensions",
+    "--disable-sync",
+    "--mute-audio",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-background-timer-throttling",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-renderer-backgrounding",
+    "--blink-settings=imagesEnabled=false",
+    "--window-size=480,320",
+    page
+  );
+  const chrome = spawn(CHROME, args, { detached: true, stdio: "ignore" });
+  chrome.unref();
+  return chrome.pid;
+}
+
+function connectCdp(url) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    const pending = new Map();
+    let seq = 1;
+    ws.addEventListener("open", () => {
+      resolve({
+        ws,
+        call(method, params) {
+          const id = seq++;
+          return new Promise((res, rej) => {
+            const timer = setTimeout(() => {
+              pending.delete(id);
+              rej(new Error("cdp " + method));
+            }, 20000);
+            pending.set(id, { res, rej, timer });
+            ws.send(JSON.stringify({ id, method, params }));
+          });
+        }
+      });
+    });
+    ws.addEventListener("message", (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch (error) { return; }
+      const item = pending.get(msg.id);
+      if (!item) return;
+      clearTimeout(item.timer);
+      pending.delete(msg.id);
+      if (msg.error) item.rej(new Error(msg.error.message));
+      else item.res(msg.result);
+    });
+    ws.addEventListener("error", () => reject(new Error("cdp socket")));
+  });
+}
+
+async function waitForTab(port) {
+  for (let i = 0; i < 40; i += 1) {
+    try {
+      const list = await fetch("http://127.0.0.1:" + port + "/json/list").then((response) => response.json());
+      const tab = list.find((item) => item.type === "page" && item.webSocketDebuggerUrl && /gmgn\.ai/.test(item.url || ""));
+      if (tab) return tab;
+    } catch (error) { /* page still starting */ }
+    await sleep(500);
+  }
+  throw new Error("token page did not open");
+}
+
+async function pageValue(cdp, expression, awaitPromise) {
+  const result = await cdp.call("Runtime.evaluate", {
+    expression,
+    awaitPromise: !!awaitPromise,
+    returnByValue: true
+  });
+  if (result.exceptionDetails) {
+    const detail = result.exceptionDetails;
+    const text = (detail.exception && (detail.exception.description || detail.exception.value)) || detail.text;
+    throw new Error(text || "page error");
+  }
+  return result.result && result.result.value;
+}
+
+async function waitForIds(cdp) {
+  let last = "not ready";
+  for (let i = 0; i < 60; i += 1) {
+    try {
+      const value = await pageValue(cdp, "({href:location.href,device:localStorage.getItem('key_device_id'),fp:localStorage.getItem('key_fp_did'),tab:window.tabId||''})");
+      if (value && value.device && value.fp) return value;
+      last = (value && value.href) || "no ids";
+    } catch (error) {
+      last = error.message || String(error);
+    }
+    await sleep(500);
+  }
+  throw new Error("page ids missing: " + last);
+}
+
+async function attachLogin(cdp, session, pageTarget) {
+  const expression = `(async()=>{const access=${JSON.stringify(session.access)};const address=${JSON.stringify(session.address)};const token=${JSON.stringify(pageTarget.token)};const chain=${JSON.stringify(pageTarget.chain)};let req;window.webpackChunk_N_E.push([[Date.now()],{},(r)=>{req=r;}]);const mgr=req(133226).A.getIns();mgr.setTokens({address,access_token:access},'sol');mgr.setTokens({address,access_token:access},'eth');const socket=req(550480).getQuotationSocketMgr().webSocket;if(!socket||socket.readyState!==1)return {ready:socket&&socket.readyState};socket.send(JSON.stringify({action:'subscribe',channel:'token_page',f:'w',id:'dash${session.slot}',data:[{chain,token_address:token}],access_token:access}));if(!window.__dashBeat){window.__dashBeat=setInterval(()=>{try{let req2;window.webpackChunk_N_E.push([[Date.now()],{},(r)=>{req2=r;}]);const live=req2(550480).getQuotationSocketMgr().webSocket;const atom=req2(133226).A.getIns()._impl.getTokenAtom();const next=(atom.sol&&atom.sol.access_token)||(atom.eth&&atom.eth.access_token)||access;if(live&&live.readyState===1&&next)live.send(JSON.stringify({action:'subscribe',channel:'token_page',f:'w',id:'dash${session.slot}',data:[{chain,token_address:token}],access_token:next}));}catch(e){}},15000);}return {ready:socket.readyState};})()`;
+  let last = null;
+  for (let i = 0; i < 20; i += 1) {
+    try {
+      last = await pageValue(cdp, expression, true);
+      if (last && last.ready === 1) return last;
+    } catch (error) {
+      last = { error: error.message };
+    }
+    await sleep(500);
+  }
+  throw new Error("page socket " + JSON.stringify(last));
+}
+
 function sendSubscribe(ws, access, visit, target) {
   if (!ws || ws.readyState !== 1 || !target) return;
   const id = String(visit.id || "v").replace(/\W/g, "");
@@ -257,6 +382,8 @@ function createDesk() {
   let batchRunning = false;
   let lastCreate = null;
   let readChain = Promise.resolve();
+  let maxViewers = null;
+  let nextPort = 9700;
   const statCookies = path.join(os.tmpdir(), "gmgn-dash-stat.cookies");
 
   function emit() {
@@ -371,16 +498,19 @@ function createDesk() {
     const run = readChain.then(async () => {
       const raw = await curl(statCookies, "https://gmgn.ai/api/v1/token_viewer_stat/" + target.chain + "/" + target.token, null, target.page);
       const json = JSON.parse(raw);
+      const visiting = json.data && json.data.visiting_count;
+      if (typeof visiting === "number" && (maxViewers == null || visiting > maxViewers)) maxViewers = visiting;
       viewers = {
-        visiting: json.data && json.data.visiting_count,
+        visiting,
         lurkers: json.data && json.data.lurker_count,
         traders: json.data && json.data.trader_count,
+        max: maxViewers,
         at: Date.now(),
         error: ""
       };
       return viewers;
     }).catch((error) => {
-      viewers = { ...viewers, at: Date.now(), error: error.message || "viewer stat failed" };
+      viewers = { ...viewers, max: maxViewers, at: Date.now(), error: error.message || "viewer stat failed" };
       return viewers;
     });
     readChain = run.then(() => {}, () => {});
@@ -456,11 +586,15 @@ function createDesk() {
     const visit = runtime.get(id);
     if (!visit) return;
     visit.keep = false;
+    visit.alive = false;
     clearTimers(visit);
-    if (visit.ws) {
-      try { visit.ws.close(); } catch (error) { /* already closed */ }
-      visit.ws = null;
+    if (visit.cdp && visit.cdp.ws) {
+      try { visit.cdp.ws.close(); } catch (error) { /* already closed */ }
     }
+    visit.cdp = null;
+    const pid = visit.pid;
+    visit.pid = 0;
+    killPid(pid);
     visit.status = status || "stopped";
     visit.detail = detail || "";
   }
@@ -479,7 +613,8 @@ function createDesk() {
         emit();
         if (visit.tokens.refresh) visit.tokens = await refreshAccess(visit.params, visit.cookieFile, visit.tokens.refresh, target.page);
         else visit.tokens = await loginPhantom(key, visit.params, visit.cookieFile, target.page);
-        if (visit.ws && visit.ws.readyState === 1) sendSubscribe(visit.ws, visit.tokens.access, visit, target);
+        if (visit.cdp) await attachLogin(visit.cdp, { access: visit.tokens.access, address: key.address, slot: id }, target);
+        if (visit.status === "reconnecting") visit.status = visit.added ? "increasing" : "holding";
         armRefresh(id);
       } catch (error) {
         visit.detail = "Login refresh failed. Retrying.";
@@ -489,118 +624,94 @@ function createDesk() {
     }, wait);
   }
 
-  function bindSocket(id) {
-    const visit = runtime.get(id);
-    if (!visit || !visit.keep || !visit.tokens) return;
-    clearTimers(visit);
-    if (visit.ws) {
-      try { visit.ws.close(); } catch (error) { /* replacing the socket */ }
-    }
-    const ws = new WebSocket("wss://ws.gmgn.ai/v2/ws?" + new URLSearchParams(visit.params).toString(), {
-      headers: { Origin: "https://gmgn.ai", "User-Agent": UA }
-    });
-    visit.ws = ws;
-    visit.srvTs = Date.now();
-    ws.addEventListener("open", () => {
-      if (!visit.keep) return;
-      sendSubscribe(ws, visit.tokens.access, visit, target);
-      if (!visit.openedAt) visit.openedAt = Date.now();
-      visit.subscribedAt = Date.now();
-      if (visit.status !== "increasing") visit.status = "holding";
-      visit.detail = "Signed in and connected.";
-      emit();
-    });
-    ws.addEventListener("message", (ev) => {
-      try {
-        const message = JSON.parse(ev.data);
-        const row = message.data && message.data[0];
-        if (row && row.server_ts) visit.srvTs = row.server_ts;
-      } catch (error) { /* ignore non-json */ }
-    });
-    ws.addEventListener("close", () => {
-      if (!visit.keep || visit.ws !== ws) return;
-      visit.status = "reconnecting";
-      visit.detail = "Connection dropped. Signing in again.";
-      emit();
-      setTimeout(() => {
-        if (visit.keep) bindSocket(id);
-      }, 3000);
-    });
-    ws.addEventListener("error", () => { /* close follows */ });
-    visit.beat = setInterval(() => {
-      if (visit.ws && visit.ws.readyState === 1) {
-        const now = Date.now();
-        visit.ws.send(JSON.stringify({ action: "heartbeat", client_ts: now, srv_ts: visit.srvTs || now }));
-      }
-    }, 5000);
-    visit.resub = setInterval(() => {
-      if (visit.ws && visit.ws.readyState === 1 && visit.tokens) sendSubscribe(visit.ws, visit.tokens.access, visit, target);
-    }, 12000);
-    armRefresh(id);
-  }
-
-  async function loginVisit(id) {
+  async function openCountedPage(id) {
     const visit = walletRuntime(id);
     const started = Date.now();
+    const port = nextPort;
+    nextPort += 1;
+    const profile = path.join(os.tmpdir(), "gmgn-page-" + id + "-" + Date.now());
     visit.status = "starting";
-    visit.detail = "Signing in with Phantom";
+    visit.detail = "Opening the token page";
     visit.url = target.page;
     visit.keep = true;
+    visit.alive = false;
     visit.added = 0;
     visit.increaseMs = null;
     visit.roseAt = 0;
     visit.fellAt = 0;
+    visit.openedAt = Date.now();
     emit();
     try {
-      if (!visit.params) visit.params = deviceParams();
+      killPid(visit.pid);
+      visit.pid = openPage(port, profile, target.page);
+      const tab = await waitForTab(port);
+      if (!visit.keep) return;
+      const cdp = await connectCdp(tab.webSocketDebuggerUrl);
+      visit.cdp = cdp;
+      const ids = await waitForIds(cdp);
+      if (!visit.keep) return;
+      visit.params = {
+        device_id: ids.device,
+        tab_id: ids.tab || crypto.randomBytes(8).toString("hex"),
+        fp_did: ids.fp,
+        client_id: CLIENT,
+        from_app: "gmgn",
+        app_ver: APP_VER,
+        tz_name: "America_New_York",
+        tz_offset: "-18000",
+        app_lang: "en-US",
+        os: "web",
+        uuid: crypto.randomBytes(8).toString("hex")
+      };
       visit.cookieFile = path.join(os.tmpdir(), "gmgn-dash-" + id + ".cookies");
       const key = keyFor(id);
+      visit.detail = "Signing in with Phantom";
+      emit();
       visit.tokens = await loginPhantom(key, visit.params, visit.cookieFile, target.page);
       visit.loginMs = Date.now() - started;
-      visit.detail = "Logged in";
-      emit();
-      return true;
+      if (!visit.keep) return;
+      await attachLogin(cdp, { access: visit.tokens.access, address: key.address, slot: id }, target);
+      visit.alive = true;
+      visit.subscribedAt = Date.now();
+      const current = await readViewers();
+      visit.before = current.visiting;
+      visit.after = current.visiting;
+      visit.status = "holding";
+      visit.detail = "Signed in. Watching the viewer count.";
+      armRefresh(id);
+      const watchFrom = Date.now();
+      const deadline = watchFrom + WATCH_MS;
+      while (Date.now() < deadline && visit.keep) {
+        await sleep(2000);
+        const sample = await readViewers();
+        visit.after = sample.visiting;
+        if (typeof sample.visiting === "number" && typeof visit.before === "number" && sample.visiting > visit.before) {
+          visit.added = 1;
+          visit.increaseMs = Date.now() - watchFrom;
+          visit.roseAt = Date.now();
+          visit.fellAt = 0;
+          visit.status = "increasing";
+          visit.detail = "Added " + visit.added + (visit.added === 1 ? " viewer." : " viewers.");
+          emit();
+          return;
+        }
+        emit();
+      }
+      if (visit.keep && visit.status !== "increasing") {
+        visit.added = 0;
+        visit.status = "flat";
+        visit.detail = "Page is open. This wallet did not move the viewer count.";
+        emit();
+      }
     } catch (error) {
+      if (!visit.keep) return;
       visit.keep = false;
-      visit.loginMs = Date.now() - started;
+      visit.alive = false;
+      killPid(visit.pid);
+      visit.pid = 0;
+      visit.loginMs = visit.loginMs || (Date.now() - started);
       visit.status = "error";
       visit.detail = error.message || String(error);
-      emit();
-      return false;
-    }
-  }
-
-  async function watchOne(id) {
-    const visit = runtime.get(id);
-    if (!visit || !visit.keep) return;
-    const current = await readViewers();
-    visit.before = current.visiting;
-    visit.after = current.visiting;
-    visit.status = "holding";
-    visit.detail = "Connected. Watching the viewer count.";
-    bindSocket(id);
-    const started = Date.now();
-    const deadline = started + WATCH_MS;
-    while (Date.now() < deadline && visit.keep) {
-      await sleep(2000);
-      const sample = await readViewers();
-      visit.after = sample.visiting;
-      if (typeof sample.visiting === "number" && typeof visit.before === "number" && sample.visiting > visit.before) {
-        visit.added = sample.visiting - visit.before;
-        visit.increaseMs = Date.now() - started;
-        visit.roseAt = Date.now();
-        visit.fellAt = 0;
-        visit.status = "increasing";
-        visit.detail = "Added " + visit.added + (visit.added === 1 ? " viewer." : " viewers.");
-        emit();
-        return;
-      }
-      emit();
-    }
-    if (visit.keep && visit.status !== "increasing") {
-      visit.added = 0;
-      visit.status = "flat";
-      visit.detail = "Connected. This wallet did not move the viewer count.";
       emit();
     }
   }
@@ -609,17 +720,15 @@ function createDesk() {
     batchRunning = true;
     running = true;
     try {
-      await readViewers();
+      const baseline = await readViewers();
+      if (typeof baseline.visiting === "number" && (maxViewers == null || baseline.visiting > maxViewers)) {
+        maxViewers = baseline.visiting;
+      }
+      if (viewers) viewers.max = maxViewers;
       emit();
-      await pool(ids, LOGIN_CONCURRENCY, async (id) => loginVisit(id));
       for (const id of ids) {
-        const visit = runtime.get(id);
-        if (!visit || visit.status === "error") {
-          pending = pending.filter((item) => item !== id);
-          continue;
-        }
         pending = pending.filter((item) => item !== id);
-        await watchOne(id);
+        await openCountedPage(id);
       }
     } finally {
       batchRunning = false;
@@ -688,7 +797,7 @@ function createDesk() {
     if (visit.status === "starting" || visit.status === "queued") return;
     visit.after = visiting;
     if (!visit.added) return;
-    const still = visiting >= visit.before + Math.min(visit.added, 1) && visit.ws && visit.ws.readyState === 1;
+    const still = visiting >= visit.before + Math.min(visit.added, 1) && visit.alive && visit.pid;
     if (still) {
       visit.fellAt = 0;
       visit.status = "increasing";
