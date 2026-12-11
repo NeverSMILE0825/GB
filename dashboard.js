@@ -1,6 +1,6 @@
 "use strict";
 
-const state = { filter: "all", snap: null };
+const state = { filter: "live", snap: null };
 
 const labels = {
   idle: "Idle",
@@ -15,6 +15,7 @@ const labels = {
 };
 
 const active = new Set(["queued", "starting", "holding", "reconnecting"]);
+const open = new Set(["queued", "starting", "holding", "reconnecting", "increasing", "flat", "error"]);
 
 function $(id) { return document.getElementById(id); }
 
@@ -47,6 +48,13 @@ function ms(value) {
   return (value / 1000).toFixed(1) + " s";
 }
 
+function mem(mb) {
+  if (mb == null || Number.isNaN(Number(mb))) return "–";
+  const value = Number(mb);
+  if (value >= 1024) return (value / 1024).toFixed(2) + " GB";
+  return Math.round(value) + " MB";
+}
+
 function viewersCell(wallet) {
   if (wallet.before == null) return "–";
   const after = wallet.after == null ? "…" : String(wallet.after);
@@ -56,6 +64,7 @@ function viewersCell(wallet) {
 
 function visible(wallet) {
   if (state.filter === "all") return true;
+  if (state.filter === "live") return open.has(wallet.status);
   if (state.filter === "increasing") return wallet.status === "increasing";
   if (state.filter === "flat") return wallet.status === "flat";
   if (state.filter === "active") return active.has(wallet.status);
@@ -70,53 +79,43 @@ function render(snap) {
   const viewers = snap.viewers || {};
   const seen = [sessionPeak, viewers.max, viewers.visiting].filter((value) => typeof value === "number");
   sessionPeak = seen.length ? Math.max(...seen) : null;
+  const ram = snap.ram || {};
   $("stat-viewers").textContent = viewers.visiting == null ? "–" : String(viewers.visiting);
   $("stat-max").textContent = sessionPeak == null ? "–" : String(sessionPeak);
-  $("stat-max-sub").textContent = viewers.visiting == null
-    ? "Highest count reached"
-    : "Now " + viewers.visiting + " · highest " + sessionPeak;
   $("stat-viewers-sub").textContent = viewers.error
     ? viewers.error
-    : (viewers.lurkers == null ? "Waiting for a target url" : "Lurkers " + viewers.lurkers + " · traders " + viewers.traders);
+    : (viewers.lurkers == null ? "Waiting for a url" : "Lurkers " + viewers.lurkers + " · traders " + viewers.traders);
+  $("stat-ram").textContent = mem(ram.totalMb);
+  $("stat-ram-sub").textContent = ram.visits
+    ? "Chrome " + mem(ram.chromeMb) + " · " + mem(ram.perVisitMb) + " each"
+    : "Dashboard " + mem(ram.nodeMb);
   $("stat-wallets").textContent = String(snap.totals.wallets);
-  $("stat-create").textContent = snap.lastCreate
-    ? "Last batch: " + snap.lastCreate.count + " in " + snap.lastCreate.ms + " ms"
-    : "None created this session";
   $("stat-up").textContent = String(snap.totals.increasing);
   $("stat-flat").textContent = String(snap.totals.flat);
   $("stat-busy").textContent = String(snap.totals.holding);
-  $("stat-queue").textContent = snap.totals.queued
-    ? snap.totals.queued + " waiting to connect"
-    : (snap.running ? "Sessions stay connected" : "Queue empty");
 
   const metrics = snap.metrics || {};
-  $("perf-create").textContent = metrics.createMs == null ? "–" : ms(metrics.createMs);
-  $("perf-create-sub").textContent = metrics.createCount
-    ? metrics.createCount + " wallets in the last batch"
-    : "Time to create the last batch";
   $("perf-login").textContent = metrics.loginAvgMs == null ? "–" : ms(metrics.loginAvgMs);
-  $("perf-login-sub").textContent = metrics.loginCount
-    ? metrics.loginCount + " logins · " + ms(metrics.loginMinMs) + " to " + ms(metrics.loginMaxMs)
-    : "Average per wallet";
   $("perf-rise").textContent = metrics.increaseAvgMs == null ? "–" : ms(metrics.increaseAvgMs);
-  $("perf-rise-sub").textContent = metrics.increaseCount
-    ? metrics.increaseCount + " wallets moved the count"
-    : "Average time until the count moves";
-  $("perf-limit").textContent = metrics.maxAddedPerWallet == null ? "–" : String(metrics.maxAddedPerWallet);
-  $("perf-limit-sub").textContent = metrics.maxAddedPerWallet == null
-    ? "Most viewers one wallet added"
-    : "Highest rise caused by a single wallet";
+  const bits = ["One shared browser, kept off screen. Each wallet is its own tab."];
+  if (snap.lastCreate) bits.push("Created " + snap.lastCreate.count + " in " + snap.lastCreate.ms + " ms");
+  if (metrics.loginCount) bits.push(metrics.loginCount + " logins · " + ms(metrics.loginMinMs) + " to " + ms(metrics.loginMaxMs));
+  if (metrics.increaseCount) bits.push(metrics.increaseCount + " wallets moved the count");
+  if (metrics.maxAddedPerWallet != null) bits.push("Per wallet +" + metrics.maxAddedPerWallet);
+  if (snap.totals.queued) bits.push(snap.totals.queued + " waiting");
+  $("status-line").textContent = bits.join(" · ");
 
   const rows = $("rows");
   const wrap = document.querySelector(".table-wrap");
   const shown = snap.wallets.filter(visible);
   let html;
+  $("shown-count").textContent = shown.length + " shown";
   if (!shown.length) {
-    html = '<tr class="empty"><td colspan="9">' + (snap.wallets.length ? "Nothing in this filter." : "Create wallets to see them here.") + "</td></tr>";
+    html = '<tr class="empty"><td colspan="9">' + (state.filter === "live" ? "No visits open. Start visits to watch them here." : "Nothing in this filter.") + "</td></tr>";
   } else {
     const lines = [];
     for (const wallet of shown) {
-      const stop = active.has(wallet.status) || wallet.status === "increasing"
+      const stop = open.has(wallet.status) && wallet.status !== "error"
         ? '<button class="stop" type="button" data-stop="' + esc(wallet.id) + '">Stop</button>'
         : "";
       lines.push(
@@ -158,12 +157,12 @@ $("create-form").addEventListener("submit", async (event) => {
   const button = event.target.querySelector("button");
   const count = Number($("create-count").value);
   button.disabled = true;
-  $("create-result").textContent = "Creating " + count + " wallets…";
+  $("status-line").textContent = "Creating " + count + " wallets…";
   try {
     const result = await post("/api/wallets", { count });
-    $("create-result").textContent = "Created " + result.count + " wallets in " + result.ms + " ms.";
+    $("status-line").textContent = "Created " + result.count + " wallets in " + result.ms + " ms.";
   } catch (error) {
-    $("create-result").textContent = error.message;
+    $("status-line").textContent = error.message;
   } finally {
     button.disabled = false;
   }
@@ -173,15 +172,15 @@ $("visit-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = event.target.querySelector(".primary");
   button.disabled = true;
-  $("visit-result").textContent = "Starting visits…";
+  $("status-line").textContent = "Starting visits…";
   try {
     const result = await post("/api/visits", {
       url: $("target-url").value,
       count: Number($("visit-count").value)
     });
-    $("visit-result").textContent = "Connecting " + result.queued + " wallets. Each one stays signed in.";
+    $("status-line").textContent = "Connecting " + result.queued + " wallets in one browser.";
   } catch (error) {
-    $("visit-result").textContent = error.message;
+    $("status-line").textContent = error.message;
   } finally {
     button.disabled = false;
   }
@@ -190,16 +189,16 @@ $("visit-form").addEventListener("submit", async (event) => {
 $("stop-all").addEventListener("click", async () => {
   try {
     await post("/api/visits/stop", {});
-    $("visit-result").textContent = "Stopped the open visits.";
+    $("status-line").textContent = "Stopped the open visits.";
   } catch (error) {
-    $("visit-result").textContent = error.message;
+    $("status-line").textContent = error.message;
   }
 });
 
 $("rows").addEventListener("click", async (event) => {
   const id = event.target && event.target.getAttribute && event.target.getAttribute("data-stop");
   if (!id) return;
-  try { await post("/api/visits/stop", { id }); } catch (error) { $("visit-result").textContent = error.message; }
+  try { await post("/api/visits/stop", { id }); } catch (error) { $("status-line").textContent = error.message; }
 });
 
 document.querySelectorAll(".chip").forEach((chip) => {

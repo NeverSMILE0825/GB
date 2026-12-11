@@ -1,9 +1,10 @@
 "use strict";
 
 // Wallet keys stay in data/wallets.json. Nothing in this module returns a secret.
-// Each visit is a Phantom login on its own token page. A plain socket is only
-// counted for about half a minute and only adds one viewer, so the page stays
-// open in the background and keeps its own heartbeat.
+// Each visit is a Phantom login on its own token page. The pages share one
+// Chrome process and one isolated context each, so hundreds of visits do not
+// launch hundreds of browsers. A plain socket is only counted for about half
+// a minute, so the token page itself stays open and keeps its own heartbeat.
 
 const fs = require("fs");
 const path = require("path");
@@ -22,9 +23,10 @@ const APP_VER = "20261210-1795-35c2c211";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const CHROME = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
 const MAX_CREATE = 1000;
-const MAX_LIVE = 20;
+const MAX_LIVE = 300;
 const WATCH_MS = 20000;
-const HEADLESS = false;
+const BROWSER_PORT = 9711;
+const BROWSER_PROFILE = path.join(os.tmpdir(), "gmgn-shared-browser");
 
 function b58encode(source) {
   const digits = [0];
@@ -209,13 +211,18 @@ function killPid(pid) {
   } catch (error) { /* already gone */ }
 }
 
-function openPage(port, profile, page) {
-  const args = [];
-  if (HEADLESS) args.push("--headless=new");
-  else args.push("--window-position=40,40");
-  args.push(
-    "--remote-debugging-port=" + port,
-    "--user-data-dir=" + profile,
+const browser = {
+  pid: 0,
+  cdp: null,
+  starting: null,
+  headless: false,
+  generation: 0
+};
+
+function browserArgs() {
+  const args = [
+    "--remote-debugging-port=" + BROWSER_PORT,
+    "--user-data-dir=" + BROWSER_PROFILE,
     "--disable-gpu",
     "--disable-extensions",
     "--disable-sync",
@@ -225,13 +232,100 @@ function openPage(port, profile, page) {
     "--disable-background-timer-throttling",
     "--disable-backgrounding-occluded-windows",
     "--disable-renderer-backgrounding",
+    "--disable-features=Translate,MediaRouter",
     "--blink-settings=imagesEnabled=false",
-    "--window-size=480,320",
-    page
-  );
-  const chrome = spawn(CHROME, args, { detached: true, stdio: "ignore" });
-  chrome.unref();
-  return chrome.pid;
+    "--window-size=360,240",
+    "about:blank"
+  ];
+  if (browser.headless) args.unshift("--headless=new");
+  else args.push("--window-position=-2400,-2400");
+  return args;
+}
+
+function shutdownBrowser() {
+  browser.generation += 1;
+  const pid = browser.pid;
+  browser.pid = 0;
+  browser.starting = null;
+  if (browser.cdp && browser.cdp.ws) {
+    try { browser.cdp.ws.close(); } catch (error) { /* already closed */ }
+  }
+  browser.cdp = null;
+  killPid(pid);
+}
+
+async function waitForBrowser() {
+  for (let i = 0; i < 50; i += 1) {
+    try {
+      const version = await fetch("http://127.0.0.1:" + BROWSER_PORT + "/json/version").then((response) => response.json());
+      if (version.webSocketDebuggerUrl) return version;
+    } catch (error) { /* still starting */ }
+    await sleep(250);
+  }
+  throw new Error("shared browser did not start");
+}
+
+async function ensureBrowser() {
+  if (browser.cdp && browser.cdp.ws && browser.cdp.ws.readyState === 1) return browser;
+  if (browser.starting) return browser.starting;
+  const generation = browser.generation;
+  browser.starting = (async () => {
+    fs.mkdirSync(BROWSER_PROFILE, { recursive: true });
+    const chrome = spawn(CHROME, browserArgs(), { detached: true, stdio: "ignore" });
+    chrome.unref();
+    if (generation !== browser.generation) {
+      killPid(chrome.pid);
+      throw new Error("browser replaced");
+    }
+    browser.pid = chrome.pid;
+    const version = await waitForBrowser();
+    if (generation !== browser.generation) throw new Error("browser replaced");
+    browser.cdp = await connectCdp(version.webSocketDebuggerUrl);
+    if (generation === browser.generation) browser.starting = null;
+    return browser;
+  })().catch((error) => {
+    if (generation === browser.generation) {
+      browser.starting = null;
+      shutdownBrowser();
+    }
+    throw error;
+  });
+  return browser.starting;
+}
+
+async function openIsolatedPage(pageUrl) {
+  const shared = await ensureBrowser();
+  const created = await shared.cdp.call("Target.createBrowserContext", {});
+  const target = await shared.cdp.call("Target.createTarget", {
+    url: "about:blank",
+    browserContextId: created.browserContextId,
+    width: 360,
+    height: 240
+  });
+  let tab = null;
+  for (let i = 0; i < 30; i += 1) {
+    const list = await fetch("http://127.0.0.1:" + BROWSER_PORT + "/json/list").then((response) => response.json());
+    tab = list.find((item) => item.id === target.targetId && item.webSocketDebuggerUrl);
+    if (tab) break;
+    await sleep(200);
+  }
+  if (!tab) throw new Error("token page did not open");
+  const page = await connectCdp(tab.webSocketDebuggerUrl);
+  try {
+    await page.call("Network.enable");
+    await page.call("Network.setBlockedURLs", {
+      urls: ["*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.svg", "*.ico", "*.woff", "*.woff2", "*.ttf", "*.mp4", "*.webm"]
+    });
+  } catch (error) { /* the page still loads without the block list */ }
+  await page.call("Page.navigate", { url: pageUrl });
+  return { page, contextId: created.browserContextId, targetId: target.targetId };
+}
+
+async function closeContext(contextId) {
+  if (!contextId || !browser.cdp) return;
+  try {
+    await browser.cdp.call("Target.disposeBrowserContext", { browserContextId: contextId });
+  } catch (error) { /* context already gone */ }
 }
 
 function connectCdp(url) {
@@ -383,7 +477,8 @@ function createDesk() {
   let lastCreate = null;
   let readChain = Promise.resolve();
   let maxViewers = null;
-  let nextPort = 9700;
+  let ramBusy = false;
+  let ram = { totalMb: null, chromeMb: null, nodeMb: null, perVisitMb: null, visits: 0, at: 0 };
   const statCookies = path.join(os.tmpdir(), "gmgn-dash-stat.cookies");
 
   function emit() {
@@ -406,7 +501,9 @@ function createDesk() {
         subscribedAt: 0,
         openedAt: 0,
         url: "",
-        keep: false
+        keep: false,
+        contextId: "",
+        targetId: ""
       });
     }
     return runtime.get(id);
@@ -488,9 +585,41 @@ function createDesk() {
       running,
       lastCreate,
       metrics: performance(),
+      ram,
       totals,
       wallets
     };
+  }
+
+  function sampleRam() {
+    if (ramBusy) return Promise.resolve(ram);
+    ramBusy = true;
+    const nodeMb = process.memoryUsage().rss / 1048576;
+    const command = [
+      "$sum = 0",
+      "Get-CimInstance Win32_Process -Filter \"Name = 'chrome.exe'\" | Where-Object { $_.CommandLine -like '*gmgn-shared-browser*' } | ForEach-Object {",
+      "  $proc = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue",
+      "  if ($proc) { $sum += $proc.WorkingSet64 }",
+      "}",
+      "[math]::Round($sum / 1MB, 1)"
+    ].join("; ");
+    return new Promise((resolve) => {
+      execFile("powershell.exe", ["-NoProfile", "-Command", command], { timeout: 20000, windowsHide: true }, (error, stdout) => {
+        ramBusy = false;
+        const chromeMb = error ? (ram.chromeMb || 0) : (Number(String(stdout).trim()) || 0);
+        const visits = liveCount();
+        const totalMb = nodeMb + chromeMb;
+        ram = {
+          totalMb: Math.round(totalMb * 10) / 10,
+          chromeMb: Math.round(chromeMb * 10) / 10,
+          nodeMb: Math.round(nodeMb * 10) / 10,
+          perVisitMb: visits ? Math.round((totalMb / visits) * 10) / 10 : null,
+          visits,
+          at: Date.now()
+        };
+        resolve(ram);
+      });
+    });
   }
 
   function readViewers() {
@@ -592,11 +721,14 @@ function createDesk() {
       try { visit.cdp.ws.close(); } catch (error) { /* already closed */ }
     }
     visit.cdp = null;
-    const pid = visit.pid;
+    const contextId = visit.contextId;
+    visit.contextId = "";
+    visit.targetId = "";
     visit.pid = 0;
-    killPid(pid);
+    closeContext(contextId);
     visit.status = status || "stopped";
     visit.detail = detail || "";
+    if (!liveCount()) shutdownBrowser();
   }
 
   function armRefresh(id) {
@@ -624,12 +756,9 @@ function createDesk() {
     }, wait);
   }
 
-  async function openCountedPage(id) {
+  async function openCountedPage(id, allowHeadedRetry) {
     const visit = walletRuntime(id);
     const started = Date.now();
-    const port = nextPort;
-    nextPort += 1;
-    const profile = path.join(os.tmpdir(), "gmgn-page-" + id + "-" + Date.now());
     visit.status = "starting";
     visit.detail = "Opening the token page";
     visit.url = target.page;
@@ -640,15 +769,20 @@ function createDesk() {
     visit.roseAt = 0;
     visit.fellAt = 0;
     visit.openedAt = Date.now();
+    visit.contextId = "";
+    visit.targetId = "";
     emit();
     try {
-      killPid(visit.pid);
-      visit.pid = openPage(port, profile, target.page);
-      const tab = await waitForTab(port);
-      if (!visit.keep) return;
-      const cdp = await connectCdp(tab.webSocketDebuggerUrl);
-      visit.cdp = cdp;
-      const ids = await waitForIds(cdp);
+      const surface = await openIsolatedPage(target.page);
+      if (!visit.keep) {
+        closeContext(surface.contextId);
+        try { surface.page.ws.close(); } catch (error) { /* stopped while opening */ }
+        return;
+      }
+      visit.cdp = surface.page;
+      visit.contextId = surface.contextId;
+      visit.targetId = surface.targetId;
+      const ids = await waitForIds(surface.page);
       if (!visit.keep) return;
       visit.params = {
         device_id: ids.device,
@@ -670,7 +804,7 @@ function createDesk() {
       visit.tokens = await loginPhantom(key, visit.params, visit.cookieFile, target.page);
       visit.loginMs = Date.now() - started;
       if (!visit.keep) return;
-      await attachLogin(cdp, { access: visit.tokens.access, address: key.address, slot: id }, target);
+      await attachLogin(visit.cdp, { access: visit.tokens.access, address: key.address, slot: id }, target);
       visit.alive = true;
       visit.subscribedAt = Date.now();
       const current = await readViewers();
@@ -705,13 +839,15 @@ function createDesk() {
       }
     } catch (error) {
       if (!visit.keep) return;
-      visit.keep = false;
-      visit.alive = false;
-      killPid(visit.pid);
-      visit.pid = 0;
+      const message = error.message || String(error);
+      if (allowHeadedRetry !== false && browser.headless && /page ids missing|token page did not open|shared browser/.test(message) && liveCount() <= 1) {
+        browser.headless = false;
+        stopVisit(id, "starting", "Opening a visible page");
+        visit.keep = true;
+        return openCountedPage(id, false);
+      }
+      stopVisit(id, "error", message);
       visit.loginMs = visit.loginMs || (Date.now() - started);
-      visit.status = "error";
-      visit.detail = error.message || String(error);
       emit();
     }
   }
@@ -726,10 +862,10 @@ function createDesk() {
       }
       if (viewers) viewers.max = maxViewers;
       emit();
-      for (const id of ids) {
+      await pool(ids, 3, async (id) => {
         pending = pending.filter((item) => item !== id);
-        await openCountedPage(id);
-      }
+        await openCountedPage(id, true);
+      });
     } finally {
       batchRunning = false;
       pending = [];
@@ -797,7 +933,7 @@ function createDesk() {
     if (visit.status === "starting" || visit.status === "queued") return;
     visit.after = visiting;
     if (!visit.added) return;
-    const still = visiting >= visit.before + Math.min(visit.added, 1) && visit.alive && visit.pid;
+    const still = visiting >= visit.before + Math.min(visit.added, 1) && visit.alive && visit.targetId;
     if (still) {
       visit.fellAt = 0;
       visit.status = "increasing";
@@ -821,7 +957,9 @@ function createDesk() {
 
   setInterval(() => {
     classify().catch(() => {});
-  }, 5000);
+    sampleRam().then(() => emit()).catch(() => {});
+  }, 4000);
+  sampleRam().then(() => emit()).catch(() => {});
 
   return {
     snapshot,

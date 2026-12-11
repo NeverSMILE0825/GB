@@ -14,98 +14,71 @@
   </header>
 
   <main>
-    <section class="hero" aria-label="Viewer count">
-      <article class="peak">
-        <p>Max viewers</p>
-        <strong id="stat-max">–</strong>
-        <small id="stat-max-sub">Highest count reached</small>
+    <section class="meters" aria-label="Current status">
+      <article class="meter peak">
+        <span>Max viewers</span>
+        <b id="stat-max">–</b>
       </article>
-      <article>
-        <p>Viewers now</p>
-        <strong id="stat-viewers">–</strong>
-        <small id="stat-viewers-sub">Waiting for a target url</small>
+      <article class="meter">
+        <span>Viewers now</span>
+        <b id="stat-viewers">–</b>
+        <small id="stat-viewers-sub">Waiting for a url</small>
       </article>
-    </section>
-
-    <section class="stats" aria-label="Current status">
-      <article>
-        <p>Wallets</p>
-        <strong id="stat-wallets">0</strong>
-        <small id="stat-create">None created this session</small>
+      <article class="meter ram">
+        <span>App RAM</span>
+        <b id="stat-ram">–</b>
+        <small id="stat-ram-sub">Chrome and this dashboard</small>
       </article>
-      <article class="good">
-        <p>Increasing now</p>
-        <strong id="stat-up">0</strong>
-        <small>This wallet is in the viewer count right now</small>
+      <article class="meter good">
+        <span>Increasing</span>
+        <b id="stat-up">0</b>
       </article>
-      <article class="bad">
-        <p>Not increasing</p>
-        <strong id="stat-flat">0</strong>
-        <small>Connected, but not adding a viewer right now</small>
+      <article class="meter bad">
+        <span>Not increasing</span>
+        <b id="stat-flat">0</b>
       </article>
-      <article>
-        <p>In progress</p>
-        <strong id="stat-busy">0</strong>
-        <small id="stat-queue">Queue empty</small>
+      <article class="meter">
+        <span>In progress</span>
+        <b id="stat-busy">0</b>
       </article>
-    </section>
-
-    <section class="stats perf" aria-label="Performance">
-      <article>
-        <p>Wallet creation</p>
-        <strong id="perf-create">–</strong>
-        <small id="perf-create-sub">Time to create the last batch</small>
+      <article class="meter">
+        <span>Wallets</span>
+        <b id="stat-wallets">0</b>
       </article>
-      <article>
-        <p>Login time</p>
-        <strong id="perf-login">–</strong>
-        <small id="perf-login-sub">Average per wallet</small>
+      <article class="meter">
+        <span>Login</span>
+        <b id="perf-login">–</b>
       </article>
-      <article>
-        <p>Viewer increase</p>
-        <strong id="perf-rise">–</strong>
-        <small id="perf-rise-sub">Average time until the count moves</small>
-      </article>
-      <article>
-        <p>Per wallet limit</p>
-        <strong id="perf-limit">–</strong>
-        <small id="perf-limit-sub">Most viewers one wallet added</small>
+      <article class="meter">
+        <span>Increase</span>
+        <b id="perf-rise">–</b>
       </article>
     </section>
 
-    <section class="panels">
-      <form id="create-form" class="panel">
-        <h2>Create wallets</h2>
-        <p>Phantom keys are created on this computer. The list shows the public address only.</p>
-        <label for="create-count">How many wallets</label>
-        <input id="create-count" name="count" type="number" min="1" max="1000" step="1" value="100" inputmode="numeric" required>
+    <div class="tools">
+      <form id="visit-form" class="tool">
+        <input id="target-url" name="url" type="url" required value="https://gmgn.ai/eth/token/0x058fb4f190e88e0adf2167eb72a9fcb708b435cc" spellcheck="false" aria-label="Target url">
+        <input id="visit-count" name="count" type="number" min="1" max="300" step="1" value="10" inputmode="numeric" required aria-label="Wallets to connect">
+        <button class="primary" type="submit">Start visits</button>
+        <button class="ghost" id="stop-all" type="button">Stop all</button>
+      </form>
+      <form id="create-form" class="tool">
+        <input id="create-count" name="count" type="number" min="1" max="1000" step="1" value="100" inputmode="numeric" required aria-label="How many wallets">
         <button class="primary" type="submit">Create wallets</button>
-        <p class="result" id="create-result" role="status"></p>
       </form>
-
-      <form id="visit-form" class="panel">
-        <h2>Hold a token visit</h2>
-        <p>Each wallet signs in as Phantom on its own token page and leaves that page connected. The page stays in the background, so the extra viewer is the one GMGN keeps. Max viewers is the highest count reached.</p>
-        <label for="target-url">Target url</label>
-        <input id="target-url" name="url" type="url" required value="https://gmgn.ai/eth/token/0x058fb4f190e88e0adf2167eb72a9fcb708b435cc" spellcheck="false">
-        <label for="visit-count">Wallets to connect</label>
-        <input id="visit-count" name="count" type="number" min="1" max="200" step="1" value="10" inputmode="numeric" required>
-        <div class="actions">
-          <button class="primary" type="submit">Start visits</button>
-          <button class="ghost" id="stop-all" type="button">Stop all</button>
-        </div>
-        <p class="result" id="visit-result" role="status"></p>
-      </form>
-    </section>
+    </div>
+    <p class="status-line" id="status-line" role="status">One shared browser, kept off screen. Each wallet is its own tab.</p>
 
     <section class="board" aria-labelledby="board-title">
       <div class="board-head">
         <h2 id="board-title">Wallets</h2>
+        <p class="shown" id="shown-count"></p>
         <div class="filters" role="tablist" aria-label="Filter wallets">
-          <button type="button" class="chip on" data-filter="all">All</button>
+          <button type="button" class="chip on" data-filter="live">Live</button>
           <button type="button" class="chip" data-filter="increasing">Increasing</button>
           <button type="button" class="chip" data-filter="flat">Not increasing</button>
           <button type="button" class="chip" data-filter="active">In progress</button>
+          <button type="button" class="chip" data-filter="all">All</button>
           <button type="button" class="chip" data-filter="idle">Idle</button>
         </div>
       </div>
@@ -126,7 +99,7 @@
             </tr>
           </thead>
           <tbody id="rows">
-            <tr class="empty"><td colspan="9">Create wallets to see them here.</td></tr>
+            <tr class="empty"><td colspan="9">Start visits to watch them here.</td></tr>
           </tbody>
         </table>
       </div>
