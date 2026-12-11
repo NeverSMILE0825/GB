@@ -258,7 +258,21 @@ async function refreshViewers() {
 
 $("target-url").addEventListener("change", refreshViewers);
 
-async function sendAuto(on) {
+let toastTimer = null;
+
+function notify(message, ok) {
+  const toast = $("toast");
+  toast.hidden = false;
+  toast.className = ok ? "toast" : "toast bad";
+  toast.textContent = message;
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toast.hidden = true;
+    toastTimer = null;
+  }, 2000);
+}
+
+async function sendAuto(on, fromApply) {
   const toggle = $("auto-toggle");
   const apply = $("auto-apply");
   toggle.disabled = true;
@@ -274,19 +288,21 @@ async function sendAuto(on) {
       intervalSec,
       url: $("target-url").value
     });
-    if (!on) $("status-line").textContent = "Saved auto settings. Min " + min + ", max " + max + ", every " + intervalSec + " s.";
+    if (fromApply) notify("Changes applied.", true);
   } catch (error) {
-    $("status-line").textContent = error.message;
+    const message = error.message || "Apply changes failed.";
+    if (fromApply) notify(message, false);
+    else $("status-line").textContent = message;
   } finally {
     toggle.disabled = false;
     apply.disabled = false;
   }
 }
 
-$("auto-toggle").addEventListener("click", () => sendAuto(!autoOn));
+$("auto-toggle").addEventListener("click", () => sendAuto(!autoOn, false));
 $("auto-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  sendAuto(autoOn);
+  sendAuto(autoOn, true);
 });
 
 function connect() {
