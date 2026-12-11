@@ -1,9 +1,11 @@
 "use strict";
 
-// Same sequence as GMGN's Phantom button: sign the Solana message,
-// then open wss://ws.gmgn.ai/v2/ws with the same device id and subscribe
-// to token_page with the access token. That subscription is what
-// raises the token's viewer count.
+// Same sequence as GMGN's Phantom button. The wallet_type is the
+// WalletNames.phantom value ("Phantom"), which is what the site shows
+// as a Phantom login. MetaMask's displayed value is "metamask".
+// The websocket then uses this login's device id and subscribes to the
+// same token channels as the token page, with the access token on
+// token_page. That is the visit GMGN counts.
 
 const fs = require("fs");
 const crypto = require("crypto");
@@ -138,9 +140,9 @@ async function main() {
     client_id: CLIENT,
     from_app: "gmgn",
     app_ver: "20261210-1795-35c2c211",
-    tz_name: "America/New_York",
+    tz_name: "America_New_York",
     tz_offset: "-18000",
-    app_lang: "en",
+    app_lang: "en-US",
     os: "web",
     uuid: crypto.randomBytes(8).toString("hex")
   };
@@ -166,27 +168,38 @@ async function main() {
     ws.addEventListener("open", resolve);
     ws.addEventListener("error", () => reject(new Error("websocket failed")));
   });
-  const id = crypto.randomBytes(8).toString("hex");
-  ws.send(JSON.stringify({
-    action: "subscribe",
-    channel: "token_page",
-    f: "w",
-    id,
-    data: [{ chain: "eth", token_address: TOKEN }],
-    access_token: access
-  }));
+  const send = (channel, data, withToken) => {
+    const frame = {
+      action: "subscribe",
+      channel,
+      f: "w",
+      id: crypto.randomBytes(8).toString("hex"),
+      data
+    };
+    if (withToken) frame.access_token = access;
+    ws.send(JSON.stringify(frame));
+  };
+  send("token_page", [{ chain: "eth", token_address: TOKEN }], true);
+  send("token_stat", [{ chain: "eth", addresses: TOKEN }], false);
+  send("token_general_stat_num", [{ chain: "eth", addresses: TOKEN }], false);
+  send("token_trade_stat", [{ chain: "eth", addresses: TOKEN }], false);
   const beat = setInterval(() => {
     if (ws.readyState === 1) {
       const now = Date.now();
       ws.send(JSON.stringify({ action: "heartbeat", client_ts: now, srv_ts: now }));
     }
   }, 2000);
-  await new Promise((r) => setTimeout(r, 8000));
-  const during = viewerStat(cookieFile);
+  let during = before;
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise((r) => setTimeout(r, 5000));
+    during = viewerStat(cookieFile);
+    if (during.visiting > before.visiting) break;
+  }
   clearInterval(beat);
   ws.close();
   console.log(JSON.stringify({
     address: key.address,
+    wallet_type: "Phantom",
     token: TOKEN,
     before,
     during
