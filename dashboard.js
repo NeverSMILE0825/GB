@@ -259,28 +259,34 @@ async function refreshViewers() {
 $("target-url").addEventListener("change", refreshViewers);
 
 async function sendAuto(on) {
-  const button = $("auto-toggle");
-  button.disabled = true;
+  const toggle = $("auto-toggle");
+  const apply = $("auto-apply");
+  toggle.disabled = true;
+  apply.disabled = true;
+  const min = Number($("auto-min").value);
+  const max = Number($("auto-max").value);
+  const intervalSec = Number($("auto-interval").value);
   try {
     await post("/api/auto", {
       on,
-      min: Number($("auto-min").value),
-      max: Number($("auto-max").value),
-      intervalSec: Number($("auto-interval").value),
+      min,
+      max,
+      intervalSec,
       url: $("target-url").value
     });
+    if (!on) $("status-line").textContent = "Saved auto settings. Min " + min + ", max " + max + ", every " + intervalSec + " s.";
   } catch (error) {
     $("status-line").textContent = error.message;
   } finally {
-    button.disabled = false;
+    toggle.disabled = false;
+    apply.disabled = false;
   }
 }
 
 $("auto-toggle").addEventListener("click", () => sendAuto(!autoOn));
-["auto-min", "auto-max", "auto-interval"].forEach((id) => {
-  $(id).addEventListener("change", () => {
-    if (autoOn) sendAuto(true);
-  });
+$("auto-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  sendAuto(autoOn);
 });
 
 function connect() {
