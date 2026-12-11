@@ -181,7 +181,7 @@ main {
 }
 
 #visit-form { flex: 1; }
-#create-form { flex: none; }
+#login-form, #create-form { flex: none; }
 
 input {
   min-width: 0;
@@ -195,7 +195,7 @@ input {
 }
 
 #target-url { flex: 1; }
-#visit-count { width: 76px; flex: none; }
+#visit-count, #login-count { width: 76px; flex: none; }
 #create-count { width: 88px; }
 
 input:focus {
@@ -298,7 +298,8 @@ th {
 }
 .pill.increasing { background: var(--good-bg); color: var(--good); }
 .pill.flat, .pill.error { background: var(--bad-bg); color: var(--bad); }
-.pill.holding, .pill.starting, .pill.queued, .pill.reconnecting { background: var(--wait-bg); color: var(--wait); }
+.pill.holding, .pill.starting, .pill.queued, .pill.reconnecting, .pill.loggingin { background: var(--wait-bg); color: var(--wait); }
+.pill.loggedin { background: rgba(223, 245, 106, 0.16); color: var(--lime); }
 
 .stop {
   height: 28px;
@@ -311,5 +312,5 @@ th {
 @media (max-width: 1100px) {
   .meters { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .tools { flex-wrap: wrap; }
-  #visit-form, #create-form { flex: 1 1 100%; }
+  #visit-form, #login-form, #create-form { flex: 1 1 100%; }
 }

@@ -62,12 +62,16 @@
         <button class="primary" type="submit">Start visits</button>
         <button class="ghost" id="stop-all" type="button">Stop all</button>
       </form>
+      <form id="login-form" class="tool">
+        <input id="login-count" name="count" type="number" min="1" max="300" step="1" value="10" inputmode="numeric" required aria-label="Wallets to log in">
+        <button class="primary" type="submit">Log in</button>
+      </form>
       <form id="create-form" class="tool">
         <input id="create-count" name="count" type="number" min="1" max="1000" step="1" value="100" inputmode="numeric" required aria-label="How many wallets">
         <button class="primary" type="submit">Create wallets</button>
       </form>
     </div>
-    <p class="status-line" id="status-line" role="status">One shared browser, kept off screen. Each wallet is its own tab.</p>
+    <p class="status-line" id="status-line" role="status">Log wallets in first, then start visits. Each visit is its own tab in one off-screen browser.</p>
 
     <section class="board" aria-labelledby="board-title">
       <div class="board-head">

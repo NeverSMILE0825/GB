@@ -5,6 +5,8 @@ const state = { filter: "live", snap: null };
 const labels = {
   idle: "Idle",
   queued: "Queued",
+  loggingin: "Logging in",
+  loggedin: "Logged in",
   starting: "Opening",
   holding: "Checking",
   increasing: "Increasing",
@@ -14,8 +16,8 @@ const labels = {
   error: "Error"
 };
 
-const active = new Set(["queued", "starting", "holding", "reconnecting"]);
-const open = new Set(["queued", "starting", "holding", "reconnecting", "increasing", "flat", "error"]);
+const active = new Set(["queued", "loggingin", "starting", "holding", "reconnecting"]);
+const open = new Set(["queued", "loggingin", "loggedin", "starting", "holding", "reconnecting", "increasing", "flat", "error"]);
 
 function $(id) { return document.getElementById(id); }
 
@@ -97,7 +99,9 @@ function render(snap) {
   const metrics = snap.metrics || {};
   $("perf-login").textContent = metrics.loginAvgMs == null ? "–" : ms(metrics.loginAvgMs);
   $("perf-rise").textContent = metrics.increaseAvgMs == null ? "–" : ms(metrics.increaseAvgMs);
-  const bits = ["One shared browser, kept off screen. Each wallet is its own tab."];
+  const bits = ["Log in first, then start visits. Each visit is its own tab."];
+  if (snap.totals.loggedIn) bits.push(snap.totals.loggedIn + " logged in");
+  if (snap.totals.loggingIn) bits.push(snap.totals.loggingIn + " signing in");
   if (snap.lastCreate) bits.push("Created " + snap.lastCreate.count + " in " + snap.lastCreate.ms + " ms");
   if (metrics.loginCount) bits.push(metrics.loginCount + " logins · " + ms(metrics.loginMinMs) + " to " + ms(metrics.loginMaxMs));
   if (metrics.increaseCount) bits.push(metrics.increaseCount + " wallets moved the count");
@@ -111,7 +115,7 @@ function render(snap) {
   let html;
   $("shown-count").textContent = shown.length + " shown";
   if (!shown.length) {
-    html = '<tr class="empty"><td colspan="9">' + (state.filter === "live" ? "No visits open. Start visits to watch them here." : "Nothing in this filter.") + "</td></tr>";
+    html = '<tr class="empty"><td colspan="9">' + (state.filter === "live" ? "Nothing live. Log wallets in, then start visits." : "Nothing in this filter.") + "</td></tr>";
   } else {
     const lines = [];
     for (const wallet of shown) {
@@ -168,6 +172,25 @@ $("create-form").addEventListener("submit", async (event) => {
   }
 });
 
+$("login-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.target.querySelector("button");
+  const count = Number($("login-count").value);
+  button.disabled = true;
+  $("status-line").textContent = "Signing in " + count + " wallets…";
+  try {
+    const result = await post("/api/logins", {
+      url: $("target-url").value,
+      count
+    });
+    $("status-line").textContent = "Signing in " + result.queued + " wallets. Start visits after they show Logged in.";
+  } catch (error) {
+    $("status-line").textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
 $("visit-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = event.target.querySelector(".primary");
@@ -178,7 +201,9 @@ $("visit-form").addEventListener("submit", async (event) => {
       url: $("target-url").value,
       count: Number($("visit-count").value)
     });
-    $("status-line").textContent = "Connecting " + result.queued + " wallets in one browser.";
+    $("status-line").textContent = result.signedIn
+      ? "Opening " + result.queued + " pages. " + result.signedIn + " already signed in."
+      : "Opening " + result.queued + " pages. These wallets still sign in during the visit.";
   } catch (error) {
     $("status-line").textContent = error.message;
   } finally {

@@ -273,15 +273,22 @@ async function ensureBrowser() {
   if (browser.starting) return browser.starting;
   const generation = browser.generation;
   browser.starting = (async () => {
-    fs.mkdirSync(BROWSER_PROFILE, { recursive: true });
-    const chrome = spawn(CHROME, browserArgs(), { detached: true, stdio: "ignore" });
-    chrome.unref();
-    if (generation !== browser.generation) {
-      killPid(chrome.pid);
-      throw new Error("browser replaced");
+    let version = null;
+    try {
+      const response = await fetch("http://127.0.0.1:" + BROWSER_PORT + "/json/version");
+      if (response.ok) version = await response.json();
+    } catch (error) { /* this server is the one that will start Chrome */ }
+    if (!version || !version.webSocketDebuggerUrl) {
+      fs.mkdirSync(BROWSER_PROFILE, { recursive: true });
+      const chrome = spawn(CHROME, browserArgs(), { detached: true, stdio: "ignore" });
+      chrome.unref();
+      if (generation !== browser.generation) {
+        killPid(chrome.pid);
+        throw new Error("browser replaced");
+      }
+      browser.pid = chrome.pid;
+      version = await waitForBrowser();
     }
-    browser.pid = chrome.pid;
-    const version = await waitForBrowser();
     if (generation !== browser.generation) throw new Error("browser replaced");
     browser.cdp = await connectCdp(version.webSocketDebuggerUrl);
     if (generation === browser.generation) browser.starting = null;
@@ -296,7 +303,7 @@ async function ensureBrowser() {
   return browser.starting;
 }
 
-async function openIsolatedPage(pageUrl) {
+async function openIsolatedPage(pageUrl, params) {
   const shared = await ensureBrowser();
   const created = await shared.cdp.call("Target.createBrowserContext", {});
   const target = await shared.cdp.call("Target.createTarget", {
@@ -320,6 +327,14 @@ async function openIsolatedPage(pageUrl) {
       urls: ["*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.svg", "*.ico", "*.woff", "*.woff2", "*.ttf", "*.mp4", "*.webm"]
     });
   } catch (error) { /* the page still loads without the block list */ }
+  if (params && params.device_id && params.fp_did) {
+    try {
+      await page.call("Page.enable");
+      await page.call("Page.addScriptToEvaluateOnNewDocument", {
+        source: "(()=>{const device=" + JSON.stringify(params.device_id) + ";const fp=" + JSON.stringify(params.fp_did) + ";const set=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){if(key==='key_device_id')return set.call(this,key,device);if(key==='key_fp_did')return set.call(this,key,fp);return set.call(this,key,value);};try{localStorage.setItem('key_device_id',device);localStorage.setItem('key_fp_did',fp);}catch(e){}})()"
+      });
+    } catch (error) { /* the page will create its own ids and the visit will sign in again */ }
+  }
   await page.call("Page.navigate", { url: pageUrl });
   return { page, contextId: created.browserContextId, targetId: target.targetId };
 }
@@ -500,6 +515,7 @@ function createDesk() {
   let pending = [];
   let running = false;
   let batchRunning = false;
+  let loginRunning = false;
   let lastCreate = null;
   let readChain = Promise.resolve();
   let maxViewers = null;
@@ -598,11 +614,13 @@ function createDesk() {
     const totals = {
       wallets: wallets.length,
       increasing: wallets.filter((item) => item.status === "increasing").length,
-      holding: wallets.filter((item) => item.status === "holding" || item.status === "starting" || item.status === "reconnecting").length,
+      holding: wallets.filter((item) => item.status === "holding" || item.status === "starting" || item.status === "reconnecting" || item.status === "loggingin").length,
       flat: wallets.filter((item) => item.status === "flat").length,
       idle: wallets.filter((item) => item.status === "idle" || item.status === "stopped").length,
       errors: wallets.filter((item) => item.status === "error").length,
-      queued: pending.length
+      queued: pending.length,
+      loggedIn: wallets.filter((item) => item.status === "loggedin").length,
+      loggingIn: wallets.filter((item) => item.status === "loggingin").length
     };
     return {
       viewers,
@@ -737,9 +755,14 @@ function createDesk() {
     visit.refreshTimer = null;
   }
 
+  function sessionReady(visit) {
+    return !!(visit && visit.tokens && visit.tokens.access && visit.params && visit.params.device_id && visit.params.fp_did && expireMs(visit.tokens.expireAt) > Date.now() + 60000);
+  }
+
   function stopVisit(id, status, detail) {
     const visit = runtime.get(id);
     if (!visit) return;
+    visit.loginWant = false;
     visit.keep = false;
     visit.alive = false;
     clearTimers(visit);
@@ -752,8 +775,14 @@ function createDesk() {
     visit.targetId = "";
     visit.pid = 0;
     closeContext(contextId);
-    visit.status = status || "stopped";
-    visit.detail = detail || "";
+    if (sessionReady(visit)) {
+      visit.status = "loggedin";
+      visit.detail = "Signed in. Start a visit when you want the page open.";
+      armRefresh(id);
+    } else {
+      visit.status = status || "stopped";
+      visit.detail = detail || "";
+    }
     if (!liveCount()) shutdownBrowser();
   }
 
@@ -763,16 +792,24 @@ function createDesk() {
     if (visit.refreshTimer) clearTimeout(visit.refreshTimer);
     const wait = Math.max(60 * 1000, expireMs(visit.tokens.expireAt) - Date.now() - 5 * 60 * 1000);
     visit.refreshTimer = setTimeout(async () => {
-      if (!visit.keep) return;
+      if (!visit.keep && visit.status !== "loggedin") return;
+      const pageOpen = visit.keep;
       try {
         const key = keyFor(id);
-        visit.status = "reconnecting";
-        visit.detail = "Refreshing the login";
-        emit();
-        if (visit.tokens.refresh) visit.tokens = await refreshAccess(visit.params, visit.cookieFile, visit.tokens.refresh, target.page);
-        else visit.tokens = await loginPhantom(key, visit.params, visit.cookieFile, target.page);
-        if (visit.cdp) await attachLogin(visit.cdp, { access: visit.tokens.access, address: key.address, slot: id }, target);
+        const referer = target ? target.page : "https://gmgn.ai/";
+        if (pageOpen) {
+          visit.status = "reconnecting";
+          visit.detail = "Refreshing the login";
+          emit();
+        }
+        if (visit.tokens.refresh) visit.tokens = await refreshAccess(visit.params, visit.cookieFile, visit.tokens.refresh, referer);
+        else visit.tokens = await loginPhantom(key, visit.params, visit.cookieFile, referer);
+        if (pageOpen && visit.cdp && target) await attachLogin(visit.cdp, { access: visit.tokens.access, address: key.address, slot: id }, target);
         if (visit.status === "reconnecting") visit.status = visit.added ? "increasing" : "holding";
+        if (!pageOpen && visit.loginWant !== false) {
+          visit.status = "loggedin";
+          visit.detail = "Signed in. Start a visit when you want the page open.";
+        }
         armRefresh(id);
       } catch (error) {
         visit.detail = "Login refresh failed. Retrying.";
@@ -786,7 +823,6 @@ function createDesk() {
     const visit = walletRuntime(id);
     const started = Date.now();
     visit.status = "starting";
-    visit.detail = "Opening the token page";
     visit.url = target.page;
     visit.keep = true;
     visit.alive = false;
@@ -797,9 +833,11 @@ function createDesk() {
     visit.openedAt = Date.now();
     visit.contextId = "";
     visit.targetId = "";
+    const prepared = sessionReady(visit);
+    visit.detail = prepared ? "Opening the token page with the saved login" : "Opening the token page";
     emit();
     try {
-      const surface = await openIsolatedPage(target.page);
+      const surface = await openIsolatedPage(target.page, prepared ? visit.params : null);
       if (!visit.keep) {
         closeContext(surface.contextId);
         try { surface.page.ws.close(); } catch (error) { /* stopped while opening */ }
@@ -810,25 +848,32 @@ function createDesk() {
       visit.targetId = surface.targetId;
       const ids = await waitForIds(surface.page);
       if (!visit.keep) return;
-      visit.params = {
-        device_id: ids.device,
-        tab_id: ids.tab || crypto.randomBytes(8).toString("hex"),
-        fp_did: ids.fp,
-        client_id: CLIENT,
-        from_app: "gmgn",
-        app_ver: APP_VER,
-        tz_name: "America_New_York",
-        tz_offset: "-18000",
-        app_lang: "en-US",
-        os: "web",
-        uuid: crypto.randomBytes(8).toString("hex")
-      };
-      visit.cookieFile = path.join(os.tmpdir(), "gmgn-dash-" + id + ".cookies");
+      const sameSession = prepared && ids.device === visit.params.device_id && ids.fp === visit.params.fp_did;
+      visit.cookieFile = visit.cookieFile || path.join(os.tmpdir(), "gmgn-dash-" + id + ".cookies");
       const key = keyFor(id);
-      visit.detail = "Signing in with Phantom";
-      emit();
-      visit.tokens = await loginPhantom(key, visit.params, visit.cookieFile, target.page);
-      visit.loginMs = Date.now() - started;
+      if (!sameSession) {
+        visit.params = {
+          device_id: ids.device,
+          tab_id: ids.tab || crypto.randomBytes(8).toString("hex"),
+          fp_did: ids.fp,
+          client_id: CLIENT,
+          from_app: "gmgn",
+          app_ver: APP_VER,
+          tz_name: "America_New_York",
+          tz_offset: "-18000",
+          app_lang: "en-US",
+          os: "web",
+          uuid: crypto.randomBytes(8).toString("hex")
+        };
+        visit.detail = "Signing in with Phantom";
+        emit();
+        const loginStarted = Date.now();
+        visit.tokens = await loginPhantom(key, visit.params, visit.cookieFile, target.page);
+        visit.loginMs = Date.now() - loginStarted;
+      } else {
+        visit.detail = "Using the saved login";
+        emit();
+      }
       if (!visit.keep) return;
       await attachLogin(visit.cdp, { access: visit.tokens.access, address: key.address, slot: id }, target);
       visit.alive = true;
@@ -837,7 +882,7 @@ function createDesk() {
       visit.before = current.visiting;
       visit.after = current.visiting;
       visit.status = "holding";
-      visit.detail = "Signed in. Watching the viewer count.";
+      visit.detail = sameSession ? "Saved login is on the page. Watching the viewer count." : "Signed in. Watching the viewer count.";
       armRefresh(id);
       const watchFrom = Date.now();
       const deadline = watchFrom + WATCH_MS;
@@ -907,25 +952,84 @@ function createDesk() {
     return { visiting: viewers.visiting, lurkers: viewers.lurkers, traders: viewers.traders };
   }
 
+  async function loginOne(id) {
+    const visit = walletRuntime(id);
+    if (!visit.loginWant) return;
+    const started = Date.now();
+    visit.status = "loggingin";
+    visit.detail = "Signing in with Phantom";
+    emit();
+    try {
+      const key = keyFor(id);
+      if (!visit.params || !visit.params.device_id || !visit.params.fp_did) visit.params = deviceParams();
+      visit.cookieFile = visit.cookieFile || path.join(os.tmpdir(), "gmgn-dash-" + id + ".cookies");
+      const referer = target ? target.page : "https://gmgn.ai/";
+      visit.tokens = await loginPhantom(key, visit.params, visit.cookieFile, referer);
+      visit.loginMs = Date.now() - started;
+      if (!visit.loginWant) return;
+      visit.status = "loggedin";
+      visit.detail = "Signed in. Start a visit when you want the page open.";
+      armRefresh(id);
+      emit();
+    } catch (error) {
+      if (!visit.loginWant) return;
+      visit.status = "error";
+      visit.detail = error.message || String(error);
+      visit.loginMs = Date.now() - started;
+      emit();
+    }
+  }
+
+  function startLogins(url, count) {
+    if (loginRunning) throw new Error("A login batch is already running");
+    if (url) target = parseTarget(url);
+    const n = Math.max(1, Math.min(MAX_LIVE, Number(count) || 1));
+    const store = readStore();
+    const busy = new Set(["queued", "starting", "holding", "increasing", "reconnecting", "loggingin"]);
+    const available = store.wallets.filter((wallet) => {
+      const visit = walletRuntime(wallet.id);
+      return !visit.keep && !busy.has(visit.status) && !sessionReady(visit);
+    }).sort((a, b) => b.createdAt - a.createdAt);
+    const chosen = available.slice(0, n);
+    if (!chosen.length) throw new Error("Create a wallet first, or every wallet is already signed in.");
+    loginRunning = true;
+    for (const wallet of chosen) {
+      const visit = walletRuntime(wallet.id);
+      visit.loginWant = true;
+      visit.status = "loggingin";
+      visit.detail = "Waiting to sign in";
+      visit.url = target ? target.page : "";
+    }
+    emit();
+    pool(chosen.map((wallet) => wallet.id), 4, (id) => loginOne(id)).catch(() => {}).finally(() => {
+      loginRunning = false;
+      emit();
+    });
+    return { queued: chosen.length };
+  }
+
   function startVisits(url, count) {
     if (batchRunning) throw new Error("A visit batch is already running");
     target = parseTarget(url);
     const n = Math.max(1, Math.min(MAX_LIVE, Number(count) || 1));
     if (liveCount() + n > MAX_LIVE) throw new Error("Too many visits are already open");
     const store = readStore();
-    const busy = new Set(["queued", "starting", "holding", "increasing", "reconnecting"]);
+    const busy = new Set(["queued", "starting", "holding", "increasing", "reconnecting", "loggingin"]);
     const available = store.wallets.filter((wallet) => {
       const visit = walletRuntime(wallet.id);
       return !visit.keep && !busy.has(visit.status);
     }).sort((a, b) => b.createdAt - a.createdAt);
-    const chosen = available.slice(0, n);
+    const ready = available.filter((wallet) => sessionReady(walletRuntime(wallet.id)));
+    const rest = available.filter((wallet) => !sessionReady(walletRuntime(wallet.id)));
+    const chosen = ready.concat(rest).slice(0, n);
     if (!chosen.length) throw new Error("Create a wallet first. Every wallet is already in a visit.");
+    const signedIn = chosen.filter((wallet) => sessionReady(walletRuntime(wallet.id))).length;
     running = true;
     pending = chosen.map((wallet) => wallet.id);
     for (const wallet of chosen) {
       const visit = walletRuntime(wallet.id);
       visit.status = "queued";
-      visit.detail = "Waiting to sign in";
+      visit.detail = sessionReady(visit) ? "Waiting to open the page" : "Waiting to sign in";
       visit.url = target.page;
     }
     emit();
@@ -933,21 +1037,40 @@ function createDesk() {
       batchRunning = false;
       emit();
     });
-    return { queued: chosen.length, liveCap: MAX_LIVE };
+    return { queued: chosen.length, signedIn, liveCap: MAX_LIVE };
   }
 
   function stopOne(id) {
     pending = pending.filter((item) => item !== id);
     const visit = runtime.get(id);
-    if (visit) stopVisit(id, "stopped", "Stopped");
+    if (!visit) return;
+    if (!visit.keep && (visit.status === "loggedin" || visit.status === "loggingin")) {
+      visit.loginWant = false;
+      visit.tokens = null;
+      clearTimers(visit);
+      visit.status = "idle";
+      visit.detail = "";
+      emit();
+      return;
+    }
+    stopVisit(id, "stopped", "Stopped");
     emit();
   }
 
   function stopAll() {
     running = false;
+    loginRunning = false;
     pending = [];
     for (const id of runtime.keys()) {
       const visit = runtime.get(id);
+      if (visit.status === "loggingin" && !visit.keep) {
+        visit.loginWant = false;
+        visit.tokens = null;
+        clearTimers(visit);
+        visit.status = "stopped";
+        visit.detail = "Login cancelled";
+        continue;
+      }
       if (visit.keep || visit.status === "queued" || visit.status === "starting" || visit.status === "holding" || visit.status === "increasing" || visit.status === "reconnecting") {
         stopVisit(id, "stopped", "Stopped");
       }
@@ -998,6 +1121,7 @@ function createDesk() {
     snapshot,
     createWallets,
     watch,
+    startLogins,
     startVisits,
     stopOne,
     stopAll,
