@@ -234,6 +234,9 @@ function browserArgs() {
     "--disable-renderer-backgrounding",
     "--disable-features=Translate,MediaRouter",
     "--blink-settings=imagesEnabled=false",
+    "--disk-cache-size=1",
+    "--media-cache-size=1",
+    "--disable-component-update",
     "--window-size=360,240",
     "about:blank"
   ];
@@ -319,6 +322,29 @@ async function openIsolatedPage(pageUrl) {
   } catch (error) { /* the page still loads without the block list */ }
   await page.call("Page.navigate", { url: pageUrl });
   return { page, contextId: created.browserContextId, targetId: target.targetId };
+}
+
+let trimQueued = false;
+let lastTrim = 0;
+
+function trimSettledBrowser() {
+  if (trimQueued) return Promise.resolve(false);
+  trimQueued = true;
+  const command = [
+    "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class WorkingSetCap { [DllImport(\"kernel32.dll\", SetLastError=true)] public static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize); }'",
+    "$min = [IntPtr]30MB; $max = [IntPtr]120MB",
+    "Get-CimInstance Win32_Process -Filter \"Name = 'chrome.exe'\" | Where-Object { $_.CommandLine -like '*gmgn-shared-browser*' } | ForEach-Object {",
+    "  $proc = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue",
+    "  if ($proc -and $proc.WorkingSet64 -gt 120MB) { [WorkingSetCap]::SetProcessWorkingSetSize($proc.Handle, $min, $max) | Out-Null }",
+    "}"
+  ].join("; ");
+  return new Promise((resolve) => {
+    execFile("powershell.exe", ["-NoProfile", "-Command", command], { timeout: 30000, windowsHide: true }, () => {
+      trimQueued = false;
+      lastTrim = Date.now();
+      resolve(true);
+    });
+  });
 }
 
 async function closeContext(contextId) {
@@ -862,7 +888,7 @@ function createDesk() {
       }
       if (viewers) viewers.max = maxViewers;
       emit();
-      await pool(ids, 3, async (id) => {
+      await pool(ids, 1, async (id) => {
         pending = pending.filter((item) => item !== id);
         await openCountedPage(id, true);
       });
@@ -870,6 +896,7 @@ function createDesk() {
       batchRunning = false;
       pending = [];
       emit();
+      trimSettledBrowser().catch(() => {});
     }
   }
 
@@ -958,6 +985,12 @@ function createDesk() {
   setInterval(() => {
     classify().catch(() => {});
     sampleRam().then(() => emit()).catch(() => {});
+    const opening = [...runtime.values()].some((visit) => (
+      visit.status === "starting" || visit.status === "queued" || visit.status === "holding" || visit.status === "reconnecting"
+    ));
+    if (!opening && liveCount() > 0 && Date.now() - lastTrim > 45000) {
+      trimSettledBrowser().catch(() => {});
+    }
   }, 4000);
   sampleRam().then(() => emit()).catch(() => {});
 
