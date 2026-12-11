@@ -526,6 +526,19 @@ function createDesk() {
   let maxViewers = null;
   let ramBusy = false;
   let ram = { totalMb: null, chromeMb: null, nodeMb: null, perVisitMb: null, visits: 0, at: 0 };
+  let autoTimer = null;
+  const auto = {
+    on: false,
+    min: 10,
+    max: 30,
+    intervalSec: 30,
+    target: null,
+    nextAt: 0,
+    detail: "Auto mode is off.",
+    armedFrom: null,
+    armedAt: 0,
+    waited: false
+  };
   const statCookies = path.join(os.tmpdir(), "gmgn-dash-stat.cookies");
 
   function emit() {
@@ -636,6 +649,15 @@ function createDesk() {
       batchRunning,
       lastCreate,
       batches: { login: lastLoginBatch, visit: lastVisitBatch },
+      auto: {
+        on: auto.on,
+        min: auto.min,
+        max: auto.max,
+        intervalSec: auto.intervalSec,
+        target: auto.target,
+        nextSec: auto.nextAt ? Math.max(0, Math.ceil((auto.nextAt - Date.now()) / 1000)) : 0,
+        detail: auto.detail
+      },
       metrics: performance(),
       ram,
       totals,
@@ -1078,6 +1100,14 @@ function createDesk() {
   }
 
   function stopAll() {
+    auto.on = false;
+    auto.target = null;
+    auto.nextAt = 0;
+    auto.detail = "Auto mode is off.";
+      auto.armedFrom = null;
+      auto.waited = false;
+      if (autoTimer) clearTimeout(autoTimer);
+    autoTimer = null;
     running = false;
     loginRunning = false;
     pending = [];
@@ -1168,6 +1198,128 @@ function createDesk() {
   }, 4000);
   sampleRam().then(() => emit()).catch(() => {});
 
+  function shuffle(list) {
+    const copy = list.slice();
+    for (let i = copy.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const swap = copy[i];
+      copy[i] = copy[j];
+      copy[j] = swap;
+    }
+    return copy;
+  }
+
+  function openVisitIds() {
+    const ids = [];
+    for (const [id, visit] of runtime) {
+      if (visit.keep && (visit.status === "increasing" || visit.status === "flat" || visit.status === "holding")) ids.push(id);
+    }
+    return ids;
+  }
+
+  function scheduleAuto() {
+    if (autoTimer) clearTimeout(autoTimer);
+    autoTimer = null;
+    if (!auto.on) return;
+    auto.nextAt = Date.now() + auto.intervalSec * 1000;
+    autoTimer = setTimeout(() => {
+      autoTimer = null;
+      autoTick().catch(() => {});
+    }, auto.intervalSec * 1000);
+    emit();
+  }
+
+  async function autoTick() {
+    if (!auto.on) return;
+    try {
+      if (batchRunning || loginRunning) {
+        auto.detail = "Waiting for pages that are already opening.";
+        return;
+      }
+      const sample = await readViewers();
+      if (!auto.on) return;
+      const visiting = sample && sample.visiting;
+      if (typeof visiting !== "number") {
+        auto.detail = "Viewer count is not available yet.";
+        return;
+      }
+      if (auto.armedFrom != null && visiting === auto.armedFrom && !auto.waited) {
+        auto.waited = true;
+        auto.detail = "Viewers are still " + visiting + ". Waiting one more interval for that change to show.";
+        return;
+      }
+      auto.waited = false;
+      const goal = auto.min + Math.floor(Math.random() * (auto.max - auto.min + 1));
+      auto.target = goal;
+      let move = goal - visiting;
+      const span = Math.max(0, auto.max - auto.min);
+      const cap = Math.min(12, Math.max(1, span === 0 ? 12 : Math.round(span * 0.35)));
+      if (move > cap) move = cap;
+      if (move < -cap) move = -cap;
+      if (move > 0) {
+        const page = target && target.page;
+        if (!page) throw new Error("Enter a token url first");
+        const result = startVisits(page, move);
+        auto.armedFrom = visiting;
+        auto.armedAt = Date.now();
+        auto.detail = "Viewers " + visiting + ". Target " + goal + ". Opening " + result.queued + " pages.";
+      } else if (move < 0) {
+        const ids = shuffle(openVisitIds()).slice(0, -move);
+        if (!ids.length) {
+          auto.detail = "Viewers are " + visiting + ", above " + goal + ". No wallet pages are open to close.";
+        } else {
+          for (const id of ids) stopOne(id);
+          auto.armedFrom = visiting;
+          auto.armedAt = Date.now();
+          auto.detail = "Viewers " + visiting + ". Target " + goal + ". Closed " + ids.length + " pages.";
+        }
+      } else {
+        auto.armedFrom = null;
+        auto.detail = "Viewers " + visiting + ". Target " + goal + ".";
+      }
+    } catch (error) {
+      auto.detail = error.message || "Auto mode could not change viewers.";
+    } finally {
+      if (auto.on) scheduleAuto();
+    }
+  }
+
+  function setAuto(body) {
+    const min = Math.round(Number(body.min));
+    const max = Math.round(Number(body.max));
+    const intervalSec = Math.round(Number(body.intervalSec));
+    if (!Number.isFinite(min) || min < 0 || min > MAX_LIVE) throw new Error("Minimum viewers must be from 0 to " + MAX_LIVE);
+    if (!Number.isFinite(max) || max < min || max > MAX_LIVE) throw new Error("Maximum viewers must be from the minimum up to " + MAX_LIVE);
+    if (!Number.isFinite(intervalSec) || intervalSec < 10 || intervalSec > 3600) throw new Error("Change interval must be from 10 to 3600 seconds");
+    if (body.url) target = parseTarget(body.url);
+    if (body.on && !target) throw new Error("Enter a token url first");
+    const wasOn = auto.on;
+    auto.min = min;
+    auto.max = max;
+    auto.intervalSec = intervalSec;
+    auto.on = !!body.on;
+    if (!auto.on) {
+      if (autoTimer) clearTimeout(autoTimer);
+      autoTimer = null;
+      auto.target = null;
+      auto.nextAt = 0;
+      auto.armedFrom = null;
+      auto.waited = false;
+      auto.detail = "Auto mode is off.";
+      emit();
+      return snapshot().auto;
+    }
+    auto.detail = wasOn ? "Auto mode updated." : "Auto mode is on.";
+    emit();
+    if (!wasOn) autoTick().catch(() => {});
+    else scheduleAuto();
+    return snapshot().auto;
+  }
+
+  setInterval(() => {
+    if (auto.on) emit();
+  }, 1000);
+
   return {
     snapshot,
     createWallets,
@@ -1176,6 +1328,7 @@ function createDesk() {
     startVisits,
     stopOne,
     stopAll,
+    setAuto,
     subscribe(listener) {
       listeners.add(listener);
       listener(snapshot());

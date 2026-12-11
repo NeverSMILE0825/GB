@@ -72,6 +72,13 @@
         <input id="create-count" name="count" type="number" min="1" max="1000" step="1" value="100" inputmode="numeric" required aria-label="How many wallets">
         <button class="primary" type="submit">Create wallets</button>
       </form>
+      <form id="auto-form" class="tool auto">
+        <button type="button" id="auto-toggle" class="ghost" aria-pressed="false">Auto off</button>
+        <label>Min <input id="auto-min" name="min" type="number" min="0" max="300" step="1" value="10" inputmode="numeric" required aria-label="Minimum viewers"></label>
+        <label>Max <input id="auto-max" name="max" type="number" min="0" max="300" step="1" value="30" inputmode="numeric" required aria-label="Maximum viewers"></label>
+        <label>Every <input id="auto-interval" name="interval" type="number" min="10" max="3600" step="1" value="30" inputmode="numeric" required aria-label="Change interval in seconds"> s</label>
+        <span id="auto-readout">Off</span>
+      </form>
     </div>
     <p class="status-line" id="status-line" role="status">Log wallets in first, then start visits. Each visit is its own tab in one off-screen browser.</p>
 

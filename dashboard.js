@@ -75,6 +75,7 @@ function visible(wallet) {
 }
 
 let sessionPeak = null;
+let autoOn = false;
 
 function render(snap) {
   state.snap = snap;
@@ -113,6 +114,16 @@ function render(snap) {
   if (metrics.increaseCount) bits.push(metrics.increaseCount + " wallets moved the count");
   if (metrics.maxAddedPerWallet != null) bits.push("Per wallet +" + metrics.maxAddedPerWallet);
   if (snap.totals.queued) bits.push(snap.totals.queued + " waiting");
+  const auto = snap.auto || {};
+  autoOn = !!auto.on;
+  const toggle = $("auto-toggle");
+  toggle.className = autoOn ? "primary" : "ghost";
+  toggle.setAttribute("aria-pressed", autoOn ? "true" : "false");
+  toggle.textContent = autoOn ? "Auto on" : "Auto off";
+  $("auto-readout").textContent = autoOn
+    ? (auto.target == null ? "Choosing a target" : "Target " + auto.target) + " · next " + (auto.nextSec || 0) + "s"
+    : "Off";
+  if (auto.on && auto.detail) bits.push(auto.detail);
   $("status-line").textContent = bits.join(" · ");
 
   const rows = $("rows");
@@ -246,6 +257,31 @@ async function refreshViewers() {
 }
 
 $("target-url").addEventListener("change", refreshViewers);
+
+async function sendAuto(on) {
+  const button = $("auto-toggle");
+  button.disabled = true;
+  try {
+    await post("/api/auto", {
+      on,
+      min: Number($("auto-min").value),
+      max: Number($("auto-max").value),
+      intervalSec: Number($("auto-interval").value),
+      url: $("target-url").value
+    });
+  } catch (error) {
+    $("status-line").textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+$("auto-toggle").addEventListener("click", () => sendAuto(!autoOn));
+["auto-min", "auto-max", "auto-interval"].forEach((id) => {
+  $(id).addEventListener("change", () => {
+    if (autoOn) sendAuto(true);
+  });
+});
 
 function connect() {
   const source = new EventSource("/api/events");

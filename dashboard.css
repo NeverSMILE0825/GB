@@ -198,6 +198,25 @@ input {
 #visit-count, #login-count { width: 76px; flex: none; }
 #create-count { width: 88px; }
 
+.tools { flex-wrap: wrap; }
+.auto {
+  flex: 1 1 100%;
+  color: var(--muted);
+  font-size: 13px;
+}
+.auto label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.auto input { width: 72px; }
+#auto-readout {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 input:focus {
   outline: 2px solid var(--lime);
   outline-offset: 1px;
@@ -312,5 +331,5 @@ th {
 @media (max-width: 1100px) {
   .meters { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .tools { flex-wrap: wrap; }
-  #visit-form, #login-form, #create-form { flex: 1 1 100%; }
+  #visit-form, #login-form, #create-form, #auto-form { flex: 1 1 100%; }
 }

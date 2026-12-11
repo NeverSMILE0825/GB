@@ -84,6 +84,10 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       return send(res, 200, JSON.stringify(desk.startVisits(body.url, body.count, body.windows)));
     }
+    if (req.method === "POST" && url.pathname === "/api/auto") {
+      const body = await readBody(req);
+      return send(res, 200, JSON.stringify(desk.setAuto(body)));
+    }
     if (req.method === "POST" && url.pathname === "/api/visits/stop") {
       const body = await readBody(req);
       if (body.id) desk.stopOne(body.id);
