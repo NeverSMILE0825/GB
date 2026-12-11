@@ -46,24 +46,26 @@
         <b id="stat-wallets">0</b>
       </article>
       <article class="meter">
-        <span>Login</span>
+        <span>Login total</span>
         <b id="perf-login">–</b>
+        <small id="perf-login-sub">Not run</small>
       </article>
       <article class="meter">
-        <span>Increase</span>
-        <b id="perf-rise">–</b>
+        <span>Visit total</span>
+        <b id="perf-visit">–</b>
+        <small id="perf-visit-sub">Average –</small>
       </article>
     </section>
 
     <div class="tools">
       <form id="visit-form" class="tool">
         <input id="target-url" name="url" type="url" required value="https://gmgn.ai/eth/token/0x058fb4f190e88e0adf2167eb72a9fcb708b435cc" spellcheck="false" aria-label="Target url">
-        <input id="visit-count" name="count" type="number" min="1" max="300" step="1" value="10" inputmode="numeric" required aria-label="Wallets to connect">
+        <input id="visit-count" name="count" type="number" min="1" max="300" step="1" value="50" inputmode="numeric" required aria-label="Wallets to connect">
         <button class="primary" type="submit">Start visits</button>
         <button class="ghost" id="stop-all" type="button">Stop all</button>
       </form>
       <form id="login-form" class="tool">
-        <input id="login-count" name="count" type="number" min="1" max="300" step="1" value="10" inputmode="numeric" required aria-label="Wallets to log in">
+        <input id="login-count" name="count" type="number" min="1" max="300" step="1" value="50" inputmode="numeric" required aria-label="Wallets to log in">
         <button class="primary" type="submit">Log in</button>
       </form>
       <form id="create-form" class="tool">

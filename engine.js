@@ -25,6 +25,8 @@ const CHROME = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
 const MAX_CREATE = 1000;
 const MAX_LIVE = 300;
 const WATCH_MS = 20000;
+const LOGIN_SLOTS = 4;
+const VISIT_SLOTS = 4;
 const BROWSER_PORT = 9711;
 const BROWSER_PROFILE = path.join(os.tmpdir(), "gmgn-shared-browser");
 
@@ -440,22 +442,22 @@ async function waitForIds(cdp) {
     } catch (error) {
       last = error.message || String(error);
     }
-    await sleep(500);
+    await sleep(200);
   }
   throw new Error("page ids missing: " + last);
 }
 
 async function attachLogin(cdp, session, pageTarget) {
-  const expression = `(async()=>{const access=${JSON.stringify(session.access)};const address=${JSON.stringify(session.address)};const token=${JSON.stringify(pageTarget.token)};const chain=${JSON.stringify(pageTarget.chain)};let req;window.webpackChunk_N_E.push([[Date.now()],{},(r)=>{req=r;}]);const mgr=req(133226).A.getIns();mgr.setTokens({address,access_token:access},'sol');mgr.setTokens({address,access_token:access},'eth');const socket=req(550480).getQuotationSocketMgr().webSocket;if(!socket||socket.readyState!==1)return {ready:socket&&socket.readyState};socket.send(JSON.stringify({action:'subscribe',channel:'token_page',f:'w',id:'dash${session.slot}',data:[{chain,token_address:token}],access_token:access}));if(!window.__dashBeat){window.__dashBeat=setInterval(()=>{try{let req2;window.webpackChunk_N_E.push([[Date.now()],{},(r)=>{req2=r;}]);const live=req2(550480).getQuotationSocketMgr().webSocket;const atom=req2(133226).A.getIns()._impl.getTokenAtom();const next=(atom.sol&&atom.sol.access_token)||(atom.eth&&atom.eth.access_token)||access;if(live&&live.readyState===1&&next)live.send(JSON.stringify({action:'subscribe',channel:'token_page',f:'w',id:'dash${session.slot}',data:[{chain,token_address:token}],access_token:next}));}catch(e){}},15000);}return {ready:socket.readyState};})()`;
+  const expression = `(async()=>{const access=${JSON.stringify(session.access)};const address=${JSON.stringify(session.address)};const token=${JSON.stringify(pageTarget.token)};const chain=${JSON.stringify(pageTarget.chain)};try{const chunk=window.webpackChunk_N_E;if(!chunk)return {ready:0,why:"nochunk"};if(!window.__dashReq){chunk.push([[Date.now()],{},(r)=>{window.__dashReq=r;}]);}const req=window.__dashReq;if(typeof req!=="function")return {ready:0,why:"noreq"};let mgrMod,sockMod;try{mgrMod=req(133226);}catch(e){return {ready:0,why:"mgr"};}if(!mgrMod||!mgrMod.A)return {ready:0,why:"shape"};const mgr=mgrMod.A.getIns();mgr.setTokens({address,access_token:access},"sol");mgr.setTokens({address,access_token:access},"eth");if(!window.__dashSock){window.__dashSock=function(r){const ids=["423645","550480"];for(const id of ids){try{const exp=r(id);const list=[exp];if(exp&&typeof exp==="object")for(const k of Object.keys(exp))list.push(exp[k]);for(const v of list){if(v&&typeof v.getQuotationSocketMgr==="function"){const live=v.getQuotationSocketMgr();if(live&&live.webSocket)return live;}}}catch(e){}}return null;};}const sock=window.__dashSock(req);const socket=sock&&sock.webSocket;if(!socket||socket.readyState!==1)return {ready:0,why:socket?"state"+socket.readyState:"sock"};socket.send(JSON.stringify({action:"subscribe",channel:"token_page",f:"w",id:"dash${session.slot}",data:[{chain,token_address:token}],access_token:access}));if(!window.__dashBeat){window.__dashBeat=setInterval(()=>{try{const live=window.__dashSock(window.__dashReq);const ws=live&&live.webSocket;const atom=window.__dashReq(133226).A.getIns()._impl.getTokenAtom();const next=(atom.sol&&atom.sol.access_token)||(atom.eth&&atom.eth.access_token)||access;if(ws&&ws.readyState===1&&next)ws.send(JSON.stringify({action:"subscribe",channel:"token_page",f:"w",id:"dash${session.slot}",data:[{chain,token_address:token}],access_token:next}));}catch(e){}},15000);}return {ready:1};}catch(e){return {ready:0,why:String(e&&e.message||e).slice(0,80)};}})()`;
   let last = null;
-  for (let i = 0; i < 20; i += 1) {
+  for (let i = 0; i < 40; i += 1) {
     try {
       last = await pageValue(cdp, expression, true);
       if (last && last.ready === 1) return last;
     } catch (error) {
       last = { error: error.message };
     }
-    await sleep(500);
+    await sleep(400);
   }
   throw new Error("page socket " + JSON.stringify(last));
 }
@@ -517,6 +519,9 @@ function createDesk() {
   let batchRunning = false;
   let loginRunning = false;
   let lastCreate = null;
+  let lastLoginBatch = null;
+  let lastVisitBatch = null;
+  let stampQueued = false;
   let readChain = Promise.resolve();
   let maxViewers = null;
   let ramBusy = false;
@@ -627,7 +632,10 @@ function createDesk() {
       target,
       liveCap: MAX_LIVE,
       running,
+      loginRunning,
+      batchRunning,
       lastCreate,
+      batches: { login: lastLoginBatch, visit: lastVisitBatch },
       metrics: performance(),
       ram,
       totals,
@@ -775,7 +783,10 @@ function createDesk() {
     visit.targetId = "";
     visit.pid = 0;
     closeContext(contextId);
-    if (sessionReady(visit)) {
+    if (status === "error") {
+      visit.status = "error";
+      visit.detail = detail || "Visit failed";
+    } else if (sessionReady(visit)) {
       visit.status = "loggedin";
       visit.detail = "Signed in. Start a visit when you want the page open.";
       armRefresh(id);
@@ -783,7 +794,7 @@ function createDesk() {
       visit.status = status || "stopped";
       visit.detail = detail || "";
     }
-    if (!liveCount()) shutdownBrowser();
+    if (!liveCount() && !batchRunning) shutdownBrowser();
   }
 
   function armRefresh(id) {
@@ -876,38 +887,14 @@ function createDesk() {
       }
       if (!visit.keep) return;
       await attachLogin(visit.cdp, { access: visit.tokens.access, address: key.address, slot: id }, target);
+      visit.visitMs = Date.now() - started;
       visit.alive = true;
       visit.subscribedAt = Date.now();
-      const current = await readViewers();
-      visit.before = current.visiting;
-      visit.after = current.visiting;
       visit.status = "holding";
-      visit.detail = sameSession ? "Saved login is on the page. Watching the viewer count." : "Signed in. Watching the viewer count.";
+      visit.detail = sameSession ? "Saved login is on the page." : "Signed in on the page.";
       armRefresh(id);
-      const watchFrom = Date.now();
-      const deadline = watchFrom + WATCH_MS;
-      while (Date.now() < deadline && visit.keep) {
-        await sleep(2000);
-        const sample = await readViewers();
-        visit.after = sample.visiting;
-        if (typeof sample.visiting === "number" && typeof visit.before === "number" && sample.visiting > visit.before) {
-          visit.added = 1;
-          visit.increaseMs = Date.now() - watchFrom;
-          visit.roseAt = Date.now();
-          visit.fellAt = 0;
-          visit.status = "increasing";
-          visit.detail = "Added " + visit.added + (visit.added === 1 ? " viewer." : " viewers.");
-          emit();
-          return;
-        }
-        emit();
-      }
-      if (visit.keep && visit.status !== "increasing") {
-        visit.added = 0;
-        visit.status = "flat";
-        visit.detail = "Page is open. This wallet did not move the viewer count.";
-        emit();
-      }
+      queueStamp();
+      emit();
     } catch (error) {
       if (!visit.keep) return;
       const message = error.message || String(error);
@@ -917,6 +904,7 @@ function createDesk() {
         visit.keep = true;
         return openCountedPage(id, false);
       }
+      console.error("visit " + id + " " + message.slice(0, 180));
       stopVisit(id, "error", message);
       visit.loginMs = visit.loginMs || (Date.now() - started);
       emit();
@@ -933,10 +921,13 @@ function createDesk() {
       }
       if (viewers) viewers.max = maxViewers;
       emit();
-      await pool(ids, 1, async (id) => {
+      const batchStarted = Date.now();
+      await pool(ids, VISIT_SLOTS, async (id) => {
         pending = pending.filter((item) => item !== id);
         await openCountedPage(id, true);
       });
+      const times = ids.map((id) => walletRuntime(id).visitMs).filter((ms) => ms != null);
+      lastVisitBatch = { count: times.length, ms: Date.now() - batchStarted, avgMs: average(times) };
     } finally {
       batchRunning = false;
       pending = [];
@@ -959,25 +950,34 @@ function createDesk() {
     visit.status = "loggingin";
     visit.detail = "Signing in with Phantom";
     emit();
-    try {
-      const key = keyFor(id);
-      if (!visit.params || !visit.params.device_id || !visit.params.fp_did) visit.params = deviceParams();
-      visit.cookieFile = visit.cookieFile || path.join(os.tmpdir(), "gmgn-dash-" + id + ".cookies");
-      const referer = target ? target.page : "https://gmgn.ai/";
-      visit.tokens = await loginPhantom(key, visit.params, visit.cookieFile, referer);
-      visit.loginMs = Date.now() - started;
+    let lastError = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
       if (!visit.loginWant) return;
-      visit.status = "loggedin";
-      visit.detail = "Signed in. Start a visit when you want the page open.";
-      armRefresh(id);
-      emit();
-    } catch (error) {
-      if (!visit.loginWant) return;
-      visit.status = "error";
-      visit.detail = error.message || String(error);
-      visit.loginMs = Date.now() - started;
-      emit();
+      try {
+        const key = keyFor(id);
+        if (!visit.params || !visit.params.device_id || !visit.params.fp_did) visit.params = deviceParams();
+        visit.cookieFile = visit.cookieFile || path.join(os.tmpdir(), "gmgn-dash-" + id + ".cookies");
+        const referer = target ? target.page : "https://gmgn.ai/";
+        visit.tokens = await loginPhantom(key, visit.params, visit.cookieFile, referer);
+        visit.loginMs = Date.now() - started;
+        if (!visit.loginWant) return;
+        visit.status = "loggedin";
+        visit.detail = "Signed in. Start a visit when you want the page open.";
+        armRefresh(id);
+        emit();
+        return;
+      } catch (error) {
+        lastError = error;
+        const message = error.message || String(error);
+        if (attempt === 2 || !/JSON|DOCTYPE|timed out|timeout|curl|ECONN|429|403|502|503/.test(message)) break;
+        await sleep(1000 * (attempt + 1));
+      }
     }
+    if (!visit.loginWant) return;
+    visit.status = "error";
+    visit.detail = (lastError && lastError.message) || "login failed";
+    visit.loginMs = Date.now() - started;
+    emit();
   }
 
   function startLogins(url, count) {
@@ -1001,7 +1001,11 @@ function createDesk() {
       visit.url = target ? target.page : "";
     }
     emit();
-    pool(chosen.map((wallet) => wallet.id), 4, (id) => loginOne(id)).catch(() => {}).finally(() => {
+    const batchStarted = Date.now();
+    const ids = chosen.map((wallet) => wallet.id);
+    pool(ids, LOGIN_SLOTS, (id) => loginOne(id)).catch(() => {}).finally(() => {
+      const ok = ids.filter((id) => walletRuntime(id).status === "loggedin").length;
+      lastLoginBatch = { count: ok, ms: Date.now() - batchStarted };
       loginRunning = false;
       emit();
     });
@@ -1078,11 +1082,42 @@ function createDesk() {
     emit();
   }
 
+  function queueStamp() {
+    if (stampQueued) return;
+    stampQueued = true;
+    setTimeout(() => {
+      stampQueued = false;
+      const waiting = [...runtime.values()].filter((visit) => visit.keep && visit.subscribedAt && visit.before == null);
+      if (!waiting.length) return;
+      readViewers().then((sample) => {
+        for (const visit of waiting) {
+          if (visit.before != null) continue;
+          visit.before = sample.visiting;
+          visit.after = sample.visiting;
+        }
+        emit();
+      }).catch(() => {});
+    }, 250);
+  }
+
   function markLive(visit, visiting) {
     if (!visit.keep || visit.before == null || typeof visiting !== "number") return;
     if (visit.status === "starting" || visit.status === "queued") return;
     visit.after = visiting;
-    if (!visit.added) return;
+    if (!visit.added) {
+      if (visiting > visit.before) {
+        visit.added = 1;
+        visit.increaseMs = visit.subscribedAt ? Date.now() - visit.subscribedAt : null;
+        visit.roseAt = Date.now();
+        visit.fellAt = 0;
+        visit.status = "increasing";
+        visit.detail = "Added 1 viewer.";
+      } else if (visit.subscribedAt && Date.now() - visit.subscribedAt > WATCH_MS && visit.status === "holding") {
+        visit.status = "flat";
+        visit.detail = "Page is open. This wallet did not move the viewer count.";
+      }
+      return;
+    }
     const still = visiting >= visit.before + Math.min(visit.added, 1) && visit.alive && visit.targetId;
     if (still) {
       visit.fellAt = 0;

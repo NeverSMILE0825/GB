@@ -97,9 +97,15 @@ function render(snap) {
   $("stat-busy").textContent = String(snap.totals.holding);
 
   const metrics = snap.metrics || {};
-  $("perf-login").textContent = metrics.loginAvgMs == null ? "–" : ms(metrics.loginAvgMs);
-  $("perf-rise").textContent = metrics.increaseAvgMs == null ? "–" : ms(metrics.increaseAvgMs);
+  const loginBatch = snap.batches && snap.batches.login;
+  const visitBatch = snap.batches && snap.batches.visit;
+  $("perf-login").textContent = loginBatch ? ms(loginBatch.ms) : "–";
+  $("perf-login-sub").textContent = loginBatch ? loginBatch.count + " wallets" : "Not run";
+  $("perf-visit").textContent = visitBatch ? ms(visitBatch.ms) : "–";
+  $("perf-visit-sub").textContent = visitBatch && visitBatch.avgMs != null ? "avg " + ms(visitBatch.avgMs) : "Average –";
   const bits = ["Log in first, then start visits. Each visit is its own tab."];
+  if (loginBatch) bits.push("Login " + loginBatch.count + " in " + ms(loginBatch.ms));
+  if (visitBatch) bits.push("Visits " + visitBatch.count + " in " + ms(visitBatch.ms) + ", avg " + ms(visitBatch.avgMs));
   if (snap.totals.loggedIn) bits.push(snap.totals.loggedIn + " logged in");
   if (snap.totals.loggingIn) bits.push(snap.totals.loggingIn + " signing in");
   if (snap.lastCreate) bits.push("Created " + snap.lastCreate.count + " in " + snap.lastCreate.ms + " ms");
