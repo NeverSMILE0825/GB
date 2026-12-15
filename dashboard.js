@@ -75,6 +75,7 @@ function visible(wallet) {
 }
 
 let sessionPeak = null;
+let countedPage = "";
 let autoOn = false;
 
 function finishedBatch(previous, snap) {
@@ -100,15 +101,22 @@ function finishedBatch(previous, snap) {
 function render(snap) {
   const previous = state.snap;
   state.snap = snap;
-  const viewers = snap.viewers || {};
-  const seen = [sessionPeak, viewers.max, viewers.visiting].filter((value) => typeof value === "number");
-  sessionPeak = seen.length ? Math.max(...seen) : null;
+  const page = (snap.target && snap.target.page) || "";
+  if (page !== countedPage) {
+    sessionPeak = null;
+    countedPage = page;
+  }
+  const viewers = page ? (snap.viewers || {}) : {};
+  if (page) {
+    const seen = [sessionPeak, viewers.max, viewers.visiting].filter((value) => typeof value === "number");
+    sessionPeak = seen.length ? Math.max(...seen) : null;
+  }
   const ram = snap.ram || {};
-  $("stat-viewers").textContent = viewers.visiting == null ? "–" : String(viewers.visiting);
-  $("stat-max").textContent = sessionPeak == null ? "–" : String(sessionPeak);
-  $("stat-viewers-sub").textContent = viewers.error
-    ? viewers.error
-    : (viewers.lurkers == null ? "Waiting for a url" : "Lurkers " + viewers.lurkers + " · traders " + viewers.traders);
+  $("stat-viewers").textContent = !page || viewers.visiting == null ? "–" : String(viewers.visiting);
+  $("stat-max").textContent = !page || sessionPeak == null ? "–" : String(sessionPeak);
+  $("stat-viewers-sub").textContent = !page || viewers.lurkers == null
+    ? (viewers.error || "Waiting for a url")
+    : (viewers.error || ("Lurkers " + viewers.lurkers + " · traders " + viewers.traders));
   $("stat-ram").textContent = mem(ram.totalMb);
   $("stat-ram-sub").textContent = ram.visits
     ? "Chrome " + mem(ram.chromeMb) + " · " + mem(ram.perVisitMb) + " each"

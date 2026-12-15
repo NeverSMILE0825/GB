@@ -725,10 +725,27 @@ function createDesk() {
     });
   }
 
+  function clearViewers() {
+    maxViewers = null;
+    viewers = { visiting: null, lurkers: null, traders: null, max: null, at: 0, error: "" };
+  }
+
+  function adoptTarget(next) {
+    const same = !!(next && target && target.page === next.page);
+    target = next;
+    if (!same) clearViewers();
+    return same;
+  }
+
   function readViewers() {
     if (!target) return Promise.resolve(viewers);
+    const page = target.page;
+    const chain = target.chain;
+    const token = target.token;
     const run = readChain.then(async () => {
-      const raw = await curl(statCookies, "https://gmgn.ai/api/v1/token_viewer_stat/" + target.chain + "/" + target.token, null, target.page);
+      if (!target || target.page !== page) return viewers;
+      const raw = await curl(statCookies, "https://gmgn.ai/api/v1/token_viewer_stat/" + chain + "/" + token, null, page);
+      if (!target || target.page !== page) return viewers;
       const json = JSON.parse(raw);
       const visiting = json.data && json.data.visiting_count;
       if (typeof visiting === "number" && (maxViewers == null || visiting > maxViewers)) maxViewers = visiting;
@@ -742,6 +759,7 @@ function createDesk() {
       };
       return viewers;
     }).catch((error) => {
+      if (!target || target.page !== page) return viewers;
       viewers = { ...viewers, max: maxViewers, at: Date.now(), error: error.message || "viewer stat failed" };
       return viewers;
     });
@@ -1068,15 +1086,12 @@ function createDesk() {
 
   async function watch(url, movePages) {
     const next = parseTarget(url);
-    const same = !!(target && target.page === next.page);
     if (movePages && (batchRunning || loginRunning || urlMoving)) {
       throw new Error("Wait until the current pages finish, then set the url.");
     }
-    target = next;
+    const same = adoptTarget(next);
     const ids = [];
     if (movePages && !same) {
-      maxViewers = null;
-      viewers = { visiting: null, lurkers: null, traders: null, max: null, at: 0, error: "" };
       for (const [id, visit] of runtime) {
         if (visit.keep && visit.cdp) ids.push(id);
       }
@@ -1138,7 +1153,7 @@ function createDesk() {
 
   function startLogins(url, count) {
     if (loginRunning) throw new Error("A login batch is already running");
-    if (url) target = parseTarget(url);
+    if (url) adoptTarget(parseTarget(url));
     const n = Math.max(1, Math.min(MAX_LIVE, Number(count) || 1));
     const store = readStore();
     const busy = new Set(["queued", "starting", "holding", "increasing", "reconnecting", "loggingin"]);
@@ -1171,7 +1186,7 @@ function createDesk() {
   function startVisits(url, count) {
     if (batchRunning) throw new Error("A visit batch is already running");
     if (urlMoving) throw new Error("Pages are moving to the new url.");
-    target = parseTarget(url);
+    adoptTarget(parseTarget(url));
     const n = Math.max(1, Math.min(MAX_LIVE, Number(count) || 1));
     if (liveCount() + n > MAX_LIVE) throw new Error("Too many visits are already open");
     const store = readStore();
@@ -1231,8 +1246,7 @@ function createDesk() {
     loginRunning = false;
     pending = [];
     target = null;
-    maxViewers = null;
-    viewers = { visiting: null, lurkers: null, traders: null, max: null, at: 0, error: "" };
+    clearViewers();
     for (const id of runtime.keys()) {
       const visit = runtime.get(id);
       if (visit.status === "loggingin" && !visit.keep) {
@@ -1413,7 +1427,7 @@ function createDesk() {
     if (!Number.isFinite(min) || min < 0 || min > MAX_LIVE) throw new Error("Minimum viewers must be from 0 to " + MAX_LIVE);
     if (!Number.isFinite(max) || max < min || max > MAX_LIVE) throw new Error("Maximum viewers must be from the minimum up to " + MAX_LIVE);
     if (!Number.isFinite(intervalSec) || intervalSec < 10 || intervalSec > 3600) throw new Error("Change interval must be from 10 to 3600 seconds");
-    if (body.url) target = parseTarget(body.url);
+    if (body.url) adoptTarget(parseTarget(body.url));
     if (body.on && !target) throw new Error("Enter a token url first");
     const wasOn = auto.on;
     auto.min = min;
