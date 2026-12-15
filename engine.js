@@ -554,7 +554,8 @@ function createDesk() {
   let readChain = Promise.resolve();
   let maxViewers = null;
   let ramBusy = false;
-  let ram = { totalMb: null, chromeMb: null, nodeMb: null, perVisitMb: null, visits: 0, at: 0 };
+  let ram = { totalMb: null, chromeMb: null, nodeMb: null, perVisitMb: null, visits: 0, at: 0, cpuPct: null, ramPct: null };
+  let lastCpu = null;
   let autoTimer = null;
   const auto = {
     on: false,
@@ -694,7 +695,28 @@ function createDesk() {
     };
   }
 
+  function hostLoad() {
+    const list = os.cpus();
+    let idle = 0;
+    let total = 0;
+    for (const cpu of list) {
+      const times = cpu.times;
+      total += times.user + times.nice + times.sys + times.idle + times.irq;
+      idle += times.idle;
+    }
+    let cpuPct = ram.cpuPct;
+    if (lastCpu && total > lastCpu.total) {
+      cpuPct = Math.round((1 - (idle - lastCpu.idle) / (total - lastCpu.total)) * 100);
+      if (cpuPct < 0) cpuPct = 0;
+      if (cpuPct > 100) cpuPct = 100;
+    }
+    lastCpu = { idle, total };
+    return { cpuPct, ramPct: Math.round((1 - os.freemem() / os.totalmem()) * 100) };
+  }
+
   function sampleRam() {
+    const host = hostLoad();
+    ram = { ...ram, cpuPct: host.cpuPct, ramPct: host.ramPct };
     if (ramBusy) return Promise.resolve(ram);
     ramBusy = true;
     const nodeMb = process.memoryUsage().rss / 1048576;
@@ -718,7 +740,9 @@ function createDesk() {
           nodeMb: Math.round(nodeMb * 10) / 10,
           perVisitMb: visits ? Math.round((totalMb / visits) * 10) / 10 : null,
           visits,
-          at: Date.now()
+          at: Date.now(),
+          cpuPct: host.cpuPct,
+          ramPct: host.ramPct
         };
         resolve(ram);
       });

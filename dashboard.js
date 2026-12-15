@@ -77,6 +77,7 @@ function visible(wallet) {
 let sessionPeak = null;
 let countedPage = "";
 let autoOn = false;
+let history = [];
 
 function finishedBatch(previous, snap) {
   if (!previous) return;
@@ -105,18 +106,23 @@ function render(snap) {
   if (page !== countedPage) {
     sessionPeak = null;
     countedPage = page;
+    history = [];
   }
   const viewers = page ? (snap.viewers || {}) : {};
   if (page) {
     const seen = [sessionPeak, viewers.max, viewers.visiting].filter((value) => typeof value === "number");
     sessionPeak = seen.length ? Math.max(...seen) : null;
+    rememberHistory(viewers.visiting);
   }
+  drawHistory();
   const ram = snap.ram || {};
   $("stat-viewers").textContent = !page || viewers.visiting == null ? "–" : String(viewers.visiting);
   $("stat-max").textContent = !page || sessionPeak == null ? "–" : String(sessionPeak);
-  $("stat-viewers-sub").textContent = !page || viewers.lurkers == null
-    ? (viewers.error || "Waiting for a url")
-    : (viewers.error || ("Lurkers " + viewers.lurkers + " · traders " + viewers.traders));
+  $("stat-lurkers").textContent = !page || viewers.lurkers == null ? "–" : String(viewers.lurkers);
+  $("stat-traders").textContent = !page || viewers.traders == null ? "–" : String(viewers.traders);
+  $("stat-viewers-sub").textContent = !page ? "Waiting for a url" : (viewers.error || "");
+  $("stat-cpu").textContent = ram.cpuPct == null ? "–" : ram.cpuPct + "%";
+  $("stat-sysram").textContent = ram.ramPct == null ? "–" : ram.ramPct + "%";
   $("stat-ram").textContent = mem(ram.totalMb);
   $("stat-ram-sub").textContent = ram.visits
     ? "Chrome " + mem(ram.chromeMb) + " · " + mem(ram.perVisitMb) + " each"
@@ -147,9 +153,9 @@ function render(snap) {
   const auto = snap.auto || {};
   autoOn = !!auto.on;
   const toggle = $("auto-toggle");
-  toggle.className = autoOn ? "primary" : "ghost";
+  toggle.classList.toggle("on", autoOn);
   toggle.setAttribute("aria-pressed", autoOn ? "true" : "false");
-  toggle.textContent = autoOn ? "Auto on" : "Auto off";
+  $("auto-label").textContent = autoOn ? "Auto on" : "Auto off";
   $("auto-readout").textContent = autoOn
     ? (auto.target == null ? "Choosing a target" : "Target " + auto.target) + " · next " + (auto.nextSec || 0) + "s"
     : "Off";
@@ -267,6 +273,9 @@ $("stop-all").addEventListener("click", async () => {
     await post("/api/visits/stop", {});
     $("target-url").value = "";
     sessionPeak = null;
+    countedPage = "";
+    history = [];
+    drawHistory();
     $("status-line").textContent = "Stopped the open visits.";
     notify("Stopped the open visits.", true);
   } catch (error) {
@@ -309,6 +318,92 @@ async function setUrl() {
     button.disabled = false;
   }
 }
+
+function rememberHistory(visiting) {
+  if (typeof visiting !== "number") return;
+  const now = Date.now();
+  const last = history[history.length - 1];
+  if (last && now - last.t < 12000 && last.v === visiting) return;
+  history.push({ t: now, v: visiting });
+  const cutoff = now - 3 * 60 * 60 * 1000;
+  while (history.length > 240 || (history[0] && history[0].t < cutoff)) history.shift();
+}
+
+function drawHistory() {
+  const svg = $("history-chart");
+  const width = 640;
+  const height = 188;
+  const left = 42;
+  const right = 16;
+  const top = 18;
+  const bottom = 32;
+  const plotW = width - left - right;
+  const plotH = height - top - bottom;
+  if (!history.length) {
+    svg.innerHTML = '<text class="chart-label" x="320" y="96" text-anchor="middle">Set a token url to draw viewer history.</text>';
+    return;
+  }
+  const minT = history[0].t;
+  const maxT = history[history.length - 1].t;
+  const span = Math.max(maxT - minT, 60000);
+  const maxV = Math.max(4, sessionPeak || 0, ...history.map((point) => point.v));
+  const x = (t) => left + ((t - minT) / span) * plotW;
+  const y = (v) => top + (1 - v / maxV) * plotH;
+  const coords = history.map((point) => [x(point.t), y(point.v)]);
+  const line = coords.map((pair, index) => (index ? "L" : "M") + pair[0].toFixed(1) + " " + pair[1].toFixed(1)).join(" ");
+  const base = top + plotH;
+  const area = line + " L" + coords[coords.length - 1][0].toFixed(1) + " " + base + " L" + coords[0][0].toFixed(1) + " " + base + " Z";
+  let peakIndex = 0;
+  history.forEach((point, index) => {
+    if (point.v >= history[peakIndex].v) peakIndex = index;
+  });
+  const peak = coords[peakIndex];
+  const now = coords[coords.length - 1];
+  const samePoint = peakIndex === history.length - 1;
+  const clampX = (value, box) => Math.max(left + box / 2, Math.min(width - right - box / 2, value));
+  const peakX = clampX(peak[0], 56);
+  const nowX = clampX(now[0], 52);
+  const peakY = Math.max(4, peak[1] - 24);
+  const nowY = Math.max(4, now[1] - 24);
+  const ticks = [0, Math.round(maxV / 2), maxV];
+  const yLines = ticks.map((tick) => {
+    const yy = y(tick);
+    return '<line x1="' + left + '" y1="' + yy.toFixed(1) + '" x2="' + (width - right) + '" y2="' + yy.toFixed(1) + '" stroke="rgba(142,163,187,0.18)"/>'
+      + '<text class="chart-label" x="' + (left - 6) + '" y="' + (yy + 4).toFixed(1) + '" text-anchor="end">' + tick + "</text>";
+  }).join("");
+  const timeLabels = [0, 0.5, 1].map((part) => {
+    const stamp = new Date(minT + span * part);
+    const label = String(stamp.getHours()).padStart(2, "0") + ":" + String(stamp.getMinutes()).padStart(2, "0");
+    return '<text class="chart-label" x="' + x(minT + span * part).toFixed(1) + '" y="' + (height - 8) + '" text-anchor="middle">' + label + "</text>";
+  }).join("");
+  svg.innerHTML = '<defs><linearGradient id="viewer-fill" x1="0" y1="0" x2="0" y2="1">'
+    + '<stop offset="0" stop-color="#2ce6d6" stop-opacity="0.45"/>'
+    + '<stop offset="1" stop-color="#2ce6d6" stop-opacity="0.02"/>'
+    + "</linearGradient></defs>"
+    + yLines
+    + '<path d="' + area + '" fill="url(#viewer-fill)"/>'
+    + '<path d="' + line + '" fill="none" stroke="#2ce6d6" stroke-width="2.4" stroke-linejoin="round"/>'
+    + '<circle cx="' + peak[0].toFixed(1) + '" cy="' + peak[1].toFixed(1) + '" r="3.5" fill="#2ce6d6"/>'
+    + (samePoint ? "" : '<rect x="' + (peakX - 28).toFixed(1) + '" y="' + peakY.toFixed(1) + '" width="56" height="16" rx="8" fill="#2ce6d6"/>'
+      + '<text class="chart-peak" x="' + peakX.toFixed(1) + '" y="' + (peakY + 12).toFixed(1) + '" text-anchor="middle">Peak ' + history[peakIndex].v + "</text>")
+    + '<circle cx="' + now[0].toFixed(1) + '" cy="' + now[1].toFixed(1) + '" r="3.5" fill="#e7f2fb"/>'
+    + '<rect x="' + (nowX - 26).toFixed(1) + '" y="' + nowY.toFixed(1) + '" width="52" height="16" rx="8" fill="#10283a" stroke="#2ce6d6"/>'
+    + '<text class="chart-now" x="' + nowX.toFixed(1) + '" y="' + (nowY + 12).toFixed(1) + '" text-anchor="middle">Now ' + history[history.length - 1].v + "</text>"
+    + timeLabels;
+}
+
+$("sample-history").addEventListener("click", () => {
+  const snap = state.snap;
+  const page = snap && snap.target && snap.target.page;
+  const visiting = snap && snap.viewers && snap.viewers.visiting;
+  if (!page || typeof visiting !== "number") {
+    notify("Set a token url before sampling history.", false);
+    return;
+  }
+  history.push({ t: Date.now(), v: visiting });
+  drawHistory();
+  notify("History sample saved.", true);
+});
 
 $("set-url").addEventListener("click", setUrl);
 $("target-url").addEventListener("keydown", (event) => {
