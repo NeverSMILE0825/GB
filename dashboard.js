@@ -75,6 +75,44 @@ function matches(filter, wallet) {
   return true;
 }
 
+function paintMulti(snap) {
+  const pages = (snap && snap.pages) || [];
+  const live = pages.reduce((sum, page) => sum + (page.open || 0), 0);
+  $("multi-open").classList.toggle("on", live > 0);
+  const dialog = $("multi-dialog");
+  if (!dialog || !dialog.open) return;
+  const body = $("multi-status");
+  const labels = { live: "Live", starting: "Opening", error: "Error", stopped: "Stopped" };
+  const html = pages.length
+    ? pages.map((page) => (
+      "<tr><td class=\"page\" title=\"" + esc(page.page) + "\">" + esc(page.page) + "</td>"
+      + "<td>" + esc(page.count) + "</td>"
+      + "<td>" + esc(page.open) + "</td>"
+      + "<td>" + esc(page.increasing) + "</td>"
+      + "<td>" + (page.viewers == null ? "–" : esc(page.viewers)) + "</td>"
+      + "<td>" + esc(labels[page.status] || page.status) + "</td></tr>"
+    )).join("")
+    : "<tr class=\"empty\"><td colspan=\"6\">Start the pages to see them here.</td></tr>";
+  if (body.dataset.draw !== html) {
+    body.dataset.draw = html;
+    body.innerHTML = html;
+  }
+}
+
+function multiRow() {
+  const row = document.createElement("div");
+  row.className = "multi-row";
+  row.innerHTML = "<input type=\"url\" placeholder=\"Token url\" spellcheck=\"false\" aria-label=\"Token url\">"
+    + "<input type=\"number\" min=\"1\" max=\"300\" step=\"1\" value=\"10\" inputmode=\"numeric\" aria-label=\"Wallets for this page\">"
+    + "<button type=\"button\" class=\"ghost\">Remove</button>";
+  row.querySelector("button").addEventListener("click", () => {
+    const box = $("multi-rows");
+    if (box.children.length === 1) return;
+    row.remove();
+  });
+  return row;
+}
+
 function visible(wallet) {
   return matches(state.filter, wallet);
 }
@@ -176,6 +214,7 @@ function render(snap) {
   if (auto.on && auto.detail) bits.push(auto.detail);
   $("status-line").textContent = snap.loggedOut ? "Logged out. The wallet table is clear." : bits.join(" · ");
 
+  paintMulti(snap);
   document.querySelectorAll(".chip").forEach((chip) => {
     const filter = chip.getAttribute("data-filter");
     if (!chip.dataset.label) chip.dataset.label = chip.textContent.trim();
@@ -515,6 +554,64 @@ async function sendAuto(on, fromApply) {
     apply.disabled = false;
   }
 }
+
+function openMulti() {
+  const box = $("multi-rows");
+  if (!box.children.length) {
+    box.appendChild(multiRow());
+    box.appendChild(multiRow());
+  }
+  $("multi-message").textContent = "";
+  $("multi-dialog").showModal();
+  if (state.snap) paintMulti(state.snap);
+}
+
+function collectPages() {
+  const pages = [];
+  for (const row of $("multi-rows").children) {
+    const url = row.querySelector('input[type="url"]').value.trim();
+    const count = Number(row.querySelector('input[type="number"]').value);
+    if (!url) continue;
+    pages.push({ url, count });
+  }
+  return pages;
+}
+
+$("multi-open").addEventListener("click", openMulti);
+$("multi-close").addEventListener("click", () => $("multi-dialog").close());
+$("multi-dialog").addEventListener("click", (event) => {
+  if (event.target === $("multi-dialog")) $("multi-dialog").close();
+});
+$("multi-add").addEventListener("click", () => {
+  if ($("multi-rows").children.length >= 8) {
+    $("multi-message").textContent = "Use at most 8 pages.";
+    return;
+  }
+  $("multi-rows").appendChild(multiRow());
+});
+$("multi-start").addEventListener("click", async () => {
+  const button = $("multi-start");
+  const pages = collectPages();
+  button.disabled = true;
+  $("multi-message").textContent = "Opening the pages…";
+  try {
+    const result = await post("/api/pages", { pages });
+    $("multi-message").textContent = "Opening " + result.wallets + " wallets across " + result.pages + " pages.";
+    if (state.snap) paintMulti(state.snap);
+  } catch (error) {
+    $("multi-message").textContent = error.message || "Could not start the pages.";
+  } finally {
+    button.disabled = false;
+  }
+});
+$("multi-stop").addEventListener("click", async () => {
+  try {
+    await post("/api/pages/stop", {});
+    $("multi-message").textContent = "Stopped the multi-page visits.";
+  } catch (error) {
+    $("multi-message").textContent = error.message || "Could not stop the pages.";
+  }
+});
 
 $("auto-toggle").addEventListener("click", () => sendAuto(!autoOn, false));
 $("auto-form").addEventListener("submit", (event) => {

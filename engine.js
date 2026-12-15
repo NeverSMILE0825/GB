@@ -386,6 +386,8 @@ function createDesk() {
   let hideRunning = false;
   let lastHideBatch = null;
   let target = null;
+  const pageStats = new Map();
+  let multiPages = [];
   let pending = [];
   let running = false;
   let batchRunning = false;
@@ -539,6 +541,7 @@ function createDesk() {
       metrics: performance(),
       ram,
       totals,
+      pages: multiSnapshot(),
       wallets
     };
   }
@@ -603,9 +606,17 @@ function createDesk() {
     });
   }
 
+  function blankViewers() {
+    return { visiting: null, lurkers: null, traders: null, hidden: null, max: null, at: 0, error: "" };
+  }
+
   function clearViewers() {
     maxViewers = null;
-    viewers = { visiting: null, lurkers: null, traders: null, hidden: null, max: null, at: 0, error: "" };
+    viewers = blankViewers();
+  }
+
+  function pageOf(visit) {
+    return (visit && visit.pageTarget) || target;
   }
 
   function adoptTarget(next) {
@@ -615,41 +626,51 @@ function createDesk() {
     return same;
   }
 
-  function readViewers() {
-    if (!target) return Promise.resolve(viewers);
-    const page = target.page;
-    const chain = target.chain;
-    const token = target.token;
+  function readPage(pageTarget) {
+    if (!pageTarget) return Promise.resolve(blankViewers());
+    const page = pageTarget.page;
+    const chain = pageTarget.chain;
+    const token = pageTarget.token;
     const run = readChain.then(async () => {
-      if (!target || target.page !== page) return viewers;
       const raw = await curl(statCookies, "https://gmgn.ai/api/v1/token_viewer_stat/" + chain + "/" + token, null, page);
-      if (!target || target.page !== page) return viewers;
       const json = JSON.parse(raw);
       const visiting = json.data && json.data.visiting_count;
-      if (typeof visiting === "number" && (maxViewers == null || visiting > maxViewers)) maxViewers = visiting;
-      let hidden = viewers.hidden;
+      const prev = pageStats.get(page) || blankViewers();
+      const max = typeof visiting === "number" && (prev.max == null || visiting > prev.max) ? visiting : prev.max;
+      let hidden = prev.hidden;
       try {
         const hiddenStat = JSON.parse(await curl(statCookies, "https://gmgn.ai/api/v1/token_hidden_stat/" + chain + "/" + token, null, page));
         const nextHidden = hiddenStat.data && hiddenStat.data.hidden_count;
         if (typeof nextHidden === "number") hidden = nextHidden;
       } catch (error) { /* the viewer stat still stands without Hidden By */ }
-      viewers = {
+      const next = {
         visiting,
         lurkers: json.data && json.data.lurker_count,
         traders: json.data && json.data.trader_count,
         hidden,
-        max: maxViewers,
+        max,
         at: Date.now(),
         error: ""
       };
-      return viewers;
+      pageStats.set(page, next);
+      if (target && target.page === page) {
+        viewers = next;
+        maxViewers = max;
+      }
+      return next;
     }).catch((error) => {
-      if (!target || target.page !== page) return viewers;
-      viewers = { ...viewers, max: maxViewers, at: Date.now(), error: error.message || "viewer stat failed" };
-      return viewers;
+      const prev = pageStats.get(page) || blankViewers();
+      const next = { ...prev, at: Date.now(), error: error.message || "viewer stat failed" };
+      pageStats.set(page, next);
+      if (target && target.page === page) viewers = next;
+      return next;
     });
     readChain = run.then(() => {}, () => {});
     return run;
+  }
+
+  function readViewers() {
+    return readPage(target);
   }
 
   function generateBatch(count, startId) {
@@ -791,9 +812,11 @@ function createDesk() {
 
   async function openCountedPage(id, allowHeadedRetry) {
     const visit = walletRuntime(id);
+    const pageTarget = pageOf(visit);
+    if (!pageTarget) throw new Error("Enter a token url first");
     const started = Date.now();
     visit.status = "starting";
-    visit.url = target.page;
+    visit.url = pageTarget.page;
     visit.keep = true;
     visit.alive = false;
     visit.added = 0;
@@ -809,7 +832,7 @@ function createDesk() {
     visit.detail = prepared ? "Opening the token page with the saved login" : "Opening the token page";
     emit();
     try {
-      const surface = await openIsolatedPage(target.page, prepared ? visit.params : null);
+      const surface = await openIsolatedPage(pageTarget.page, prepared ? visit.params : null);
       if (!visit.keep) {
         closeContext(surface.contextId);
         try { surface.page.ws.close(); } catch (error) { /* stopped while opening */ }
@@ -849,7 +872,7 @@ function createDesk() {
         visit.detail = "Signing in with Phantom";
         emit();
         const loginStarted = Date.now();
-        visit.tokens = await loginPhantom(key, visit.params, visit.cookieFile, target.page);
+        visit.tokens = await loginPhantom(key, visit.params, visit.cookieFile, pageTarget.page);
         visit.loginMs = Date.now() - loginStarted;
       } else {
         visit.detail = "Using the saved login";
@@ -866,7 +889,7 @@ function createDesk() {
         return;
       }
       await stampBefore(visit);
-      await attachLogin(visit.cdp, { access: visit.tokens.access, address: key.address, slot: id }, target);
+      await attachLogin(visit.cdp, { access: visit.tokens.access, address: key.address, slot: id }, pageTarget);
       await lightenPage(visit.cdp);
       await closeSparePages();
       visit.visitMs = Date.now() - started;
@@ -1010,7 +1033,7 @@ function createDesk() {
     const ids = [];
     if (movePages && !same) {
       for (const [id, visit] of runtime) {
-        if (visit.keep && visit.cdp) ids.push(id);
+        if (visit.keep && visit.cdp && !visit.multi) ids.push(id);
       }
     }
     if (ids.length) {
@@ -1130,6 +1153,8 @@ function createDesk() {
     pending = chosen.map((wallet) => wallet.id);
     for (const wallet of chosen) {
       const visit = walletRuntime(wallet.id);
+      visit.multi = false;
+      visit.pageTarget = null;
       visit.status = "queued";
       visit.detail = sessionReady(visit) ? "Waiting to open the page" : "Waiting to sign in";
       visit.url = target.page;
@@ -1455,6 +1480,8 @@ function createDesk() {
       visit.pid = 0;
       closeContext(contextId);
       visit.tokens = null;
+      visit.multi = false;
+      visit.pageTarget = null;
       visit.status = "idle";
       visit.detail = "";
       visit.before = null;
@@ -1472,6 +1499,130 @@ function createDesk() {
     emit();
   }
 
+  function multiSnapshot() {
+    return multiPages.map((page) => {
+      const visits = page.walletIds.map((id) => runtime.get(id)).filter(Boolean);
+      const openCount = visits.filter((visit) => visit.keep).length;
+      const increasing = visits.filter((visit) => visit.status === "increasing").length;
+      const flat = visits.filter((visit) => visit.status === "flat").length;
+      const errors = visits.filter((visit) => visit.status === "error").length;
+      const starting = visits.some((visit) => visit.status === "queued" || visit.status === "starting" || visit.status === "loggingin" || visit.status === "reconnecting");
+      const stats = pageStats.get(page.page) || blankViewers();
+      let status = "stopped";
+      let detail = "Stopped";
+      if (starting) {
+        status = "starting";
+        detail = "Opening pages";
+      } else if (openCount && increasing) {
+        status = "live";
+        detail = "Viewers are increasing";
+      } else if (openCount) {
+        status = "live";
+        detail = "Pages are open";
+      } else if (errors) {
+        status = "error";
+        detail = (visits.find((visit) => visit.status === "error") || {}).detail || "A page failed";
+      }
+      return {
+        id: page.id,
+        page: page.page,
+        count: page.count,
+        open: openCount,
+        increasing,
+        flat,
+        errors,
+        viewers: stats.visiting,
+        lurkers: stats.lurkers,
+        traders: stats.traders,
+        hidden: stats.hidden,
+        status,
+        detail
+      };
+    });
+  }
+
+  function startMulti(entries) {
+    if (batchRunning) throw new Error("A visit batch is already running");
+    if (urlMoving) throw new Error("Pages are moving to the new url.");
+    if (!Array.isArray(entries) || !entries.length) throw new Error("Add at least one token url");
+    if (entries.length > 8) throw new Error("Use at most 8 pages");
+    const parsed = [];
+    const seen = new Set();
+    let total = 0;
+    for (const entry of entries) {
+      const next = parseTarget(entry && entry.url);
+      if (seen.has(next.page)) throw new Error("Each page can only be listed once");
+      seen.add(next.page);
+      const count = Math.round(Number(entry && entry.count));
+      if (!Number.isFinite(count) || count < 1 || count > MAX_LIVE) throw new Error("Each page needs 1 to " + MAX_LIVE + " wallets");
+      total += count;
+      parsed.push({ chain: next.chain, token: next.token, page: next.page, count });
+    }
+    if (total > MAX_LIVE) throw new Error("The pages together can use at most " + MAX_LIVE + " wallets");
+    if (liveCount() + total > MAX_LIVE) throw new Error("Too many visits are already open");
+    listed = true;
+    const store = readStore();
+    const busy = new Set(["queued", "starting", "holding", "increasing", "reconnecting", "loggingin"]);
+    const available = store.wallets.filter((wallet) => {
+      const visit = walletRuntime(wallet.id);
+      return !visit.keep && !busy.has(visit.status);
+    }).sort((a, b) => b.createdAt - a.createdAt);
+    if (available.length < total) throw new Error("Not enough free wallets. " + available.length + " can open a page.");
+    const ready = available.filter((wallet) => sessionReady(walletRuntime(wallet.id)));
+    const rest = available.filter((wallet) => !sessionReady(walletRuntime(wallet.id)));
+    const chosen = ready.concat(rest);
+    let cursor = 0;
+    const ids = [];
+    multiPages = parsed.map((page, index) => {
+      const wallets = chosen.slice(cursor, cursor + page.count);
+      cursor += page.count;
+      const pageTarget = { chain: page.chain, token: page.token, page: page.page };
+      for (const wallet of wallets) {
+        const visit = walletRuntime(wallet.id);
+        visit.multi = true;
+        visit.pageTarget = pageTarget;
+        visit.status = "queued";
+        visit.detail = "Waiting to open this page";
+        visit.url = page.page;
+        visit.keep = false;
+        ids.push(wallet.id);
+      }
+      return {
+        id: "p" + (index + 1),
+        chain: page.chain,
+        token: page.token,
+        page: page.page,
+        count: page.count,
+        walletIds: wallets.map((wallet) => wallet.id)
+      };
+    });
+    pending = ids.slice();
+    emit();
+    runBatch(ids).catch(() => {});
+    return { pages: multiPages.length, wallets: ids.length };
+  }
+
+  function stopMulti() {
+    const ids = new Set();
+    for (const page of multiPages) {
+      for (const id of page.walletIds) ids.add(id);
+    }
+    for (const [id, visit] of runtime) {
+      if (visit.multi) ids.add(id);
+    }
+    for (const id of ids) {
+      const visit = runtime.get(id);
+      if (!visit) continue;
+      visit.loginWant = false;
+      if (visit.keep || visit.status === "queued" || visit.status === "starting" || visit.status === "holding" || visit.status === "increasing" || visit.status === "reconnecting") {
+        stopVisit(id, "stopped", "Stopped");
+      }
+      visit.multi = false;
+      visit.pageTarget = null;
+    }
+    emit();
+  }
+
   function queueStamp() {
     if (stampQueued) return;
     stampQueued = true;
@@ -1479,20 +1630,27 @@ function createDesk() {
       stampQueued = false;
       const waiting = [...runtime.values()].filter((visit) => visit.keep && visit.subscribedAt && visit.before == null);
       if (!waiting.length) return;
-      readViewers().then((sample) => {
-        for (const visit of waiting) {
-          if (visit.before != null) continue;
+      const groups = new Map();
+      for (const visit of waiting) {
+        const pageTarget = pageOf(visit);
+        if (!pageTarget) continue;
+        if (!groups.has(pageTarget.page)) groups.set(pageTarget.page, { pageTarget, visits: [] });
+        groups.get(pageTarget.page).visits.push(visit);
+      }
+      Promise.all([...groups.values()].map(async (group) => {
+        const sample = await readPage(group.pageTarget);
+        for (const visit of group.visits) {
+          if (visit.before != null || typeof sample.visiting !== "number") continue;
           visit.before = sample.visiting;
           visit.after = sample.visiting;
         }
-        emit();
-      }).catch(() => {});
+      })).then(() => emit()).catch(() => {});
     }, 250);
   }
 
   async function stampBefore(visit) {
     if (visit.before != null) return;
-    const sample = await readViewers();
+    const sample = await readPage(pageOf(visit));
     if (typeof sample.visiting !== "number") return;
     visit.before = sample.visiting;
     visit.after = sample.visiting;
@@ -1521,12 +1679,23 @@ function createDesk() {
   }
 
   async function classify() {
-    if (!target) return;
-    const current = await readViewers();
+    const groups = new Map();
     for (const visit of runtime.values()) {
       if (!visit.keep || !visit.subscribedAt) continue;
-      markLive(visit, current.visiting);
+      const pageTarget = pageOf(visit);
+      if (!pageTarget) continue;
+      if (!groups.has(pageTarget.page)) groups.set(pageTarget.page, { pageTarget, visits: [] });
+      groups.get(pageTarget.page).visits.push(visit);
     }
+    if (!groups.size) {
+      if (target) await readViewers();
+      return;
+    }
+    for (const group of groups.values()) {
+      const current = await readPage(group.pageTarget);
+      for (const visit of group.visits) markLive(visit, current.visiting);
+    }
+    if (target && !groups.has(target.page)) await readPage(target);
     emit();
   }
 
@@ -1675,6 +1844,8 @@ function createDesk() {
     stopOne,
     stopAll,
     logoutAll,
+    startMulti,
+    stopMulti,
     shutdown() {
       stopAll();
       shutdownBrowser();

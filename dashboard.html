@@ -113,6 +113,7 @@
           Stop all
         </button>
         <button class="ghost" id="log-out" type="button">Log out</button>
+        <button class="ghost" id="multi-open" type="button">Multi Page Mode</button>
       </form>
       <form id="hide-form" class="tool">
         <input id="hide-count" name="count" type="number" min="1" max="300" step="1" value="70" inputmode="numeric" required aria-label="Wallets to hide with">
@@ -193,6 +194,41 @@
     <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8v4l2 2v2H6v-2l2-2zM9 16h6v4H9z"/></svg> CPU <b id="stat-cpu">–</b></span>
     <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14v10H5zM9 7V5m6 2V5M9 17v2m6-2v2"/></svg> RAM <b id="stat-sysram">–</b></span>
   </footer>
+
+  <dialog id="multi-dialog" class="multi-dialog" aria-labelledby="multi-title">
+    <div class="multi-panel">
+      <div class="multi-head">
+        <h2 id="multi-title">Multi Page Mode</h2>
+        <button type="button" id="multi-close" class="ghost">Close</button>
+      </div>
+      <p class="multi-note">Each row is one token page. Those pages open at the same time. Together they can use 300 wallets.</p>
+      <div id="multi-rows"></div>
+      <button type="button" id="multi-add" class="ghost">Add page</button>
+      <div class="multi-actions">
+        <button type="button" id="multi-start" class="primary">Start pages</button>
+        <button type="button" id="multi-stop" class="danger">Stop pages</button>
+      </div>
+      <p id="multi-message" class="multi-message"></p>
+      <div class="table-wrap">
+        <table>
+          <caption class="sr-only">Multi page status</caption>
+          <thead>
+            <tr>
+              <th scope="col">Page</th>
+              <th scope="col">Wallets</th>
+              <th scope="col">Open</th>
+              <th scope="col">Increasing</th>
+              <th scope="col">Viewers</th>
+              <th scope="col">Status</th>
+            </tr>
+          </thead>
+          <tbody id="multi-status">
+            <tr class="empty"><td colspan="6">Start the pages to see them here.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </dialog>
 
   <script src="/dashboard.js"></script>
 </body>

@@ -101,6 +101,14 @@ const server = http.createServer(async (req, res) => {
       else desk.stopAll();
       return send(res, 200, JSON.stringify({ ok: true }));
     }
+    if (req.method === "POST" && url.pathname === "/api/pages") {
+      const body = await readBody(req);
+      return send(res, 200, JSON.stringify(desk.startMulti(body.pages)));
+    }
+    if (req.method === "POST" && url.pathname === "/api/pages/stop") {
+      desk.stopMulti();
+      return send(res, 200, JSON.stringify({ ok: true }));
+    }
     if (req.method === "POST" && url.pathname === "/api/logout") {
       desk.logoutAll();
       return send(res, 200, JSON.stringify({ ok: true }));
