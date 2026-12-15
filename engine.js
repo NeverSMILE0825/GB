@@ -390,6 +390,7 @@ function createDesk() {
   let running = false;
   let batchRunning = false;
   let loginRunning = false;
+  let listed = true;
   let urlMoving = false;
   let lastCreate = null;
   let lastLoginBatch = null;
@@ -499,7 +500,7 @@ function createDesk() {
 
   function snapshot() {
     const store = readStore();
-    const wallets = store.wallets.map(publicWallet).sort((a, b) => {
+    const wallets = (listed ? store.wallets : []).map(publicWallet).sort((a, b) => {
       const left = Number(String(b.id).replace(/\D/g, "")) || 0;
       const right = Number(String(a.id).replace(/\D/g, "")) || 0;
       return left - right;
@@ -520,6 +521,7 @@ function createDesk() {
       target,
       liveCap: MAX_LIVE,
       running,
+      loggedOut: !listed,
       loginRunning,
       batchRunning,
       lastCreate,
@@ -659,6 +661,7 @@ function createDesk() {
   }
 
   async function createWallets(count) {
+    listed = true;
     const n = Math.max(1, Math.min(MAX_CREATE, Number(count) || 0));
     if (!Number.isFinite(n)) throw new Error("Enter how many wallets to create");
     const started = Date.now();
@@ -1046,7 +1049,13 @@ function createDesk() {
         const referer = target ? target.page : "https://gmgn.ai/";
         visit.tokens = await loginPhantom(key, visit.params, visit.cookieFile, referer);
         visit.loginMs = Date.now() - started;
-        if (!visit.loginWant) return;
+        if (!visit.loginWant || !listed) {
+          visit.tokens = null;
+          clearTimers(visit);
+          visit.status = "idle";
+          visit.detail = "";
+          return;
+        }
         visit.status = "loggedin";
         visit.detail = "Signed in. Start a visit when you want the page open.";
         armRefresh(id);
@@ -1067,6 +1076,7 @@ function createDesk() {
   }
 
   function startLogins(url, count) {
+    listed = true;
     if (loginRunning) throw new Error("A login batch is already running");
     if (url) adoptTarget(parseTarget(url));
     const n = Math.max(1, Math.min(MAX_LIVE, Number(count) || 1));
@@ -1099,6 +1109,7 @@ function createDesk() {
   }
 
   function startVisits(url, count) {
+    listed = true;
     if (batchRunning) throw new Error("A visit batch is already running");
     if (urlMoving) throw new Error("Pages are moving to the new url.");
     adoptTarget(parseTarget(url));
@@ -1326,6 +1337,7 @@ function createDesk() {
   }
 
   function startHides(url, count) {
+    listed = true;
     if (hideRunning) throw new Error("A hide batch is already running");
     adoptTarget(parseTarget(url));
     const n = Math.max(1, Math.min(MAX_LIVE, Number(count) || 1));
@@ -1407,6 +1419,56 @@ function createDesk() {
         stopVisit(id, "stopped", "Stopped");
       }
     }
+    emit();
+  }
+
+  function logoutAll() {
+    listed = false;
+    auto.on = false;
+    auto.target = null;
+    auto.nextAt = 0;
+    auto.detail = "Auto mode is off.";
+    auto.armedFrom = null;
+    auto.waited = false;
+    if (autoTimer) clearTimeout(autoTimer);
+    autoTimer = null;
+    running = false;
+    loginRunning = false;
+    hideRunning = false;
+    batchRunning = false;
+    pending = [];
+    target = null;
+    clearViewers();
+    for (const visit of runtime.values()) {
+      visit.loginWant = false;
+      visit.hideWant = false;
+      visit.keep = false;
+      visit.alive = false;
+      clearTimers(visit);
+      if (visit.cdp && visit.cdp.ws) {
+        try { visit.cdp.ws.close(); } catch (error) { /* already closed */ }
+      }
+      const contextId = visit.contextId;
+      visit.cdp = null;
+      visit.contextId = "";
+      visit.targetId = "";
+      visit.pid = 0;
+      closeContext(contextId);
+      visit.tokens = null;
+      visit.status = "idle";
+      visit.detail = "";
+      visit.before = null;
+      visit.after = null;
+      visit.added = 0;
+      visit.loginMs = null;
+      visit.increaseMs = null;
+      visit.roseAt = 0;
+      visit.fellAt = 0;
+      visit.subscribedAt = 0;
+      visit.openedAt = 0;
+      visit.url = "";
+    }
+    shutdownBrowser();
     emit();
   }
 
@@ -1612,6 +1674,7 @@ function createDesk() {
     startVisits,
     stopOne,
     stopAll,
+    logoutAll,
     shutdown() {
       stopAll();
       shutdownBrowser();

@@ -101,6 +101,10 @@ const server = http.createServer(async (req, res) => {
       else desk.stopAll();
       return send(res, 200, JSON.stringify({ ok: true }));
     }
+    if (req.method === "POST" && url.pathname === "/api/logout") {
+      desk.logoutAll();
+      return send(res, 200, JSON.stringify({ ok: true }));
+    }
     const file = FILES[url.pathname];
     if (req.method === "GET" && file) {
       const disk = path.join(__dirname, file[0]);

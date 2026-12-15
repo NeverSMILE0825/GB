@@ -174,7 +174,7 @@ function render(snap) {
     ? (auto.target == null ? "Choosing a target" : "Target " + auto.target) + " · next " + (auto.nextSec || 0) + "s"
     : "Off";
   if (auto.on && auto.detail) bits.push(auto.detail);
-  $("status-line").textContent = bits.join(" · ");
+  $("status-line").textContent = snap.loggedOut ? "Logged out. The wallet table is clear." : bits.join(" · ");
 
   document.querySelectorAll(".chip").forEach((chip) => {
     const filter = chip.getAttribute("data-filter");
@@ -307,6 +307,26 @@ $("visit-form").addEventListener("submit", async (event) => {
     notify(error.message || "Visits failed.", false);
   } finally {
     button.disabled = false;
+  }
+});
+
+$("log-out").addEventListener("click", async () => {
+  try {
+    await post("/api/logout", {});
+    $("target-url").value = "";
+    sessionPeak = null;
+    countedPage = "";
+    history = [];
+    drawHistory();
+    state.filter = "live";
+    document.querySelectorAll(".chip").forEach((chip) => {
+      chip.classList.toggle("on", chip.getAttribute("data-filter") === "live");
+    });
+    $("status-line").textContent = "Logged out. The wallet table is clear.";
+    notify("Logged out.", true);
+  } catch (error) {
+    $("status-line").textContent = error.message;
+    notify(error.message || "Could not log out.", false);
   }
 });
 
