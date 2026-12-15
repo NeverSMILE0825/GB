@@ -99,9 +99,13 @@ function writeStore(store) {
   fs.renameSync(file, STORE_PATH);
 }
 
-function curl(cookieFile, url, body, referer, wantDate) {
+function curl(cookieFile, url, body, referer, wantDate, headers, skipCookies) {
   const headerFile = wantDate ? path.join(os.tmpdir(), "gmgn-dash-date-" + crypto.randomBytes(6).toString("hex") + ".txt") : "";
-  const args = ["-sS", "--max-time", "25", "-b", cookieFile, "-c", cookieFile, "-A", UA, "-H", "origin: https://gmgn.ai", "-H", "referer: " + (referer || "https://gmgn.ai/")];
+  const args = ["-sS", "--max-time", "25", "-A", UA, "-H", "origin: https://gmgn.ai", "-H", "referer: " + (referer || "https://gmgn.ai/")];
+  if (!skipCookies && cookieFile) args.push("-b", cookieFile, "-c", cookieFile);
+  if (headers) {
+    for (const [name, value] of Object.entries(headers)) args.push("-H", name + ": " + value);
+  }
   if (headerFile) args.push("-D", headerFile);
   if (body) {
     const file = path.join(os.tmpdir(), "gmgn-dash-body-" + path.basename(cookieFile) + ".json");
@@ -256,6 +260,48 @@ async function pageValue(cdp, expression, awaitPromise) {
   return result.result && result.result.value;
 }
 
+function cookieRows(cookieFile) {
+  if (!cookieFile || !fs.existsSync(cookieFile)) return [];
+  const rows = [];
+  for (const raw of fs.readFileSync(cookieFile, "utf8").split(/\n/)) {
+    let line = raw.trim();
+    let httpOnly = false;
+    if (line.startsWith("#HttpOnly_")) {
+      httpOnly = true;
+      line = line.slice(10);
+    } else if (!line || line.startsWith("#")) continue;
+    const parts = line.split("\t");
+    if (parts.length < 7 || !parts[5]) continue;
+    rows.push({
+      name: parts[5],
+      value: parts[6].trim(),
+      domain: parts[0] || ".gmgn.ai",
+      path: parts[2] || "/",
+      secure: parts[3] === "TRUE",
+      httpOnly
+    });
+  }
+  return rows;
+}
+
+async function applyCookies(page, cookieFile) {
+  const rows = cookieRows(cookieFile);
+  for (const row of rows) {
+    try {
+      await page.call("Network.setCookie", {
+        name: row.name,
+        value: row.value,
+        domain: row.domain,
+        path: row.path,
+        secure: row.secure,
+        httpOnly: row.httpOnly,
+        url: "https://gmgn.ai/"
+      });
+    } catch (error) { /* a rejected cookie does not stop the hide */ }
+  }
+  return rows.map((row) => row.name);
+}
+
 async function waitForIds(cdp) {
   let last = "not ready";
   for (let i = 0; i < 60; i += 1) {
@@ -336,7 +382,9 @@ function average(values) {
 function createDesk() {
   const runtime = new Map();
   const listeners = new Set();
-  let viewers = { visiting: null, lurkers: null, traders: null, at: 0, error: "" };
+  let viewers = { visiting: null, lurkers: null, traders: null, hidden: null, at: 0, error: "" };
+  let hideRunning = false;
+  let lastHideBatch = null;
   let target = null;
   let pending = [];
   let running = false;
@@ -459,7 +507,7 @@ function createDesk() {
     const totals = {
       wallets: wallets.length,
       increasing: wallets.filter((item) => item.status === "increasing").length,
-      holding: wallets.filter((item) => item.status === "holding" || item.status === "starting" || item.status === "reconnecting" || item.status === "loggingin").length,
+      holding: wallets.filter((item) => item.status === "queued" || item.status === "loggingin" || item.status === "hiding" || item.status === "starting" || item.status === "holding" || item.status === "reconnecting").length,
       flat: wallets.filter((item) => item.status === "flat").length,
       idle: wallets.filter((item) => item.status === "idle" || item.status === "stopped").length,
       errors: wallets.filter((item) => item.status === "error").length,
@@ -475,7 +523,8 @@ function createDesk() {
       loginRunning,
       batchRunning,
       lastCreate,
-      batches: { login: lastLoginBatch, visit: lastVisitBatch },
+        hideRunning,
+        batches: { login: lastLoginBatch, visit: lastVisitBatch, hide: lastHideBatch },
       auto: {
         on: auto.on,
         min: auto.min,
@@ -554,7 +603,7 @@ function createDesk() {
 
   function clearViewers() {
     maxViewers = null;
-    viewers = { visiting: null, lurkers: null, traders: null, max: null, at: 0, error: "" };
+    viewers = { visiting: null, lurkers: null, traders: null, hidden: null, max: null, at: 0, error: "" };
   }
 
   function adoptTarget(next) {
@@ -576,10 +625,17 @@ function createDesk() {
       const json = JSON.parse(raw);
       const visiting = json.data && json.data.visiting_count;
       if (typeof visiting === "number" && (maxViewers == null || visiting > maxViewers)) maxViewers = visiting;
+      let hidden = viewers.hidden;
+      try {
+        const hiddenStat = JSON.parse(await curl(statCookies, "https://gmgn.ai/api/v1/token_hidden_stat/" + chain + "/" + token, null, page));
+        const nextHidden = hiddenStat.data && hiddenStat.data.hidden_count;
+        if (typeof nextHidden === "number") hidden = nextHidden;
+      } catch (error) { /* the viewer stat still stands without Hidden By */ }
       viewers = {
         visiting,
         lurkers: json.data && json.data.lurker_count,
         traders: json.data && json.data.trader_count,
+        hidden,
         max: maxViewers,
         at: Date.now(),
         error: ""
@@ -742,6 +798,8 @@ function createDesk() {
     visit.roseAt = 0;
     visit.fellAt = 0;
     visit.openedAt = Date.now();
+    visit.before = null;
+    visit.after = null;
     visit.contextId = "";
     visit.targetId = "";
     const prepared = sessionReady(visit);
@@ -804,6 +862,7 @@ function createDesk() {
         try { surface.page.ws.close(); } catch (error) { /* stopped while opening */ }
         return;
       }
+      await stampBefore(visit);
       await attachLogin(visit.cdp, { access: visit.tokens.access, address: key.address, slot: id }, target);
       await lightenPage(visit.cdp);
       await closeSparePages();
@@ -918,6 +977,7 @@ function createDesk() {
         visit.loginMs = Date.now() - loginStarted;
       }
       if (!visit.keep) return;
+      await stampBefore(visit);
       await attachLogin(visit.cdp, { access: visit.tokens.access, address: key.address, slot: id }, pageTarget);
       await lightenPage(visit.cdp);
       await closeSparePages();
@@ -963,6 +1023,7 @@ function createDesk() {
       visiting: viewers.visiting,
       lurkers: viewers.lurkers,
       traders: viewers.traders,
+      hidden: viewers.hidden,
       page: next.page,
       moving: ids.length
     };
@@ -1070,6 +1131,230 @@ function createDesk() {
     return { queued: chosen.length, signedIn, liveCap: MAX_LIVE };
   }
 
+  function hiddenToken(chain, token) {
+    return chain === "sol" ? token : String(token || "").toLowerCase();
+  }
+
+  async function hideOne(id) {
+    const visit = walletRuntime(id);
+    if (!visit.hideWant) return;
+    if (!sessionReady(visit) || !target) {
+      visit.hideWant = false;
+      if (!visit.keep) {
+        visit.status = "error";
+        visit.detail = "Log in before hiding this token.";
+      }
+      emit();
+      return;
+    }
+    const started = Date.now();
+    if (!visit.keep) {
+      visit.status = "hiding";
+      visit.detail = "Hiding this token";
+      emit();
+    }
+    try {
+      const token = hiddenToken(target.chain, target.token);
+      await readViewers();
+      const before = viewers.hidden;
+      const surface = await openIsolatedPage(target.page, visit.params, { width: 1280, height: 800, styles: true });
+      let clicked = null;
+      try {
+        if (!visit.hideWant) return;
+        await applyCookies(surface.page, visit.cookieFile);
+        try {
+          await surface.page.call("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+        } catch (error) { /* the page can still be clicked at its own size */ }
+        const posts = [];
+        surface.page.on("Network.responseReceived", (params) => {
+          const url = (params.response && params.response.url) || "";
+          if (url.includes("user_config")) posts.push({ id: params.requestId, status: params.response.status });
+        });
+        await surface.page.call("Page.navigate", { url: target.page });
+        await waitForIds(surface.page);
+        const key = keyFor(id);
+        await pageValue(surface.page, `(async()=>{
+          const sleep=(ms)=>new Promise((resolve)=>setTimeout(resolve,ms));
+          for(let i=0;i<5;i++){
+            const next=[...document.querySelectorAll("button,div,span")].find((node)=>/^(Next|Skip|Got it)$/.test((node.textContent||"").trim()));
+            if(!next) break;
+            next.click();
+            await sleep(200);
+          }
+          const access=${JSON.stringify(visit.tokens.access)};
+          const refresh=${JSON.stringify(visit.tokens.refresh || "")};
+          const address=${JSON.stringify(key.address)};
+          for(let i=0;i<20;i++){
+            try{
+              const chunk=window.webpackChunk_N_E;
+              if(!chunk) throw new Error("chunk");
+              if(!window.__dashReq) chunk.push([[Date.now()],{},(req)=>{window.__dashReq=req;}]);
+              const mgr=window.__dashReq(133226).A.getIns();
+              const token={address,access_token:access,refresh_token:refresh};
+              mgr.setTokens(token,"sol");
+              mgr.setTokens(token,"eth");
+              return 1;
+            }catch(e){ await sleep(300); }
+          }
+          return 0;
+        })()`, true);
+        await pageValue(surface.page, `(()=>{document.querySelectorAll(".pi-modal-root").forEach((node)=>node.remove());return 1;})()`);
+        let logo = null;
+        for (let i = 0; i < 40 && !logo; i += 1) {
+          logo = await pageValue(surface.page, `(()=>{
+          const name=document.querySelector("span.text-xl");
+          if(!name) return null;
+          const box=name.getBoundingClientRect();
+          const hosts=[...document.querySelectorAll("[class*='token-blacklist-button']")];
+          let best=null;
+          for(const host of hosts){
+            const rect=host.getBoundingClientRect();
+            if(rect.width<8||rect.right>box.left+12||box.left-rect.left>90) continue;
+            if(Math.abs(rect.top-box.top)>48) continue;
+            const area=rect.width*rect.height;
+            if(!best||area<best.area) best={x:rect.x+rect.width/2,y:rect.y+rect.height/2,w:rect.width,h:rect.height,left:rect.x,top:rect.y,area,buttons:host.querySelectorAll(".token-blacklist-button").length,hosts:hosts.length};
+          }
+          if(best) return best;
+          if(box.width<2) return null;
+          return {x:box.left-18,y:box.top+box.height/2,w:36,h:box.height,left:box.left-36,top:box.top,buttons:0,hosts:hosts.length};
+        })()`);
+          if (!logo) await sleep(300);
+        }
+        const iconAt = async () => pageValue(surface.page, `(()=>{
+          const nodes=[...document.querySelectorAll(".token-blacklist-button,[data-sentry-component='HiddenToken'],.hide-token-icon")];
+          for(const node of nodes){
+            const rect=node.getBoundingClientRect();
+            if(rect.width>4&&rect.height>4){ node.click(); return {x:rect.x+rect.width/2,y:rect.y+rect.height/2,w:rect.width,h:rect.height}; }
+          }
+          const tip=[...document.querySelectorAll("div,span")].find((node)=>node.children.length===0&&(node.textContent||"").trim()==="Hide Token");
+          if(tip){
+            const rect=tip.getBoundingClientRect();
+            return {x:rect.x+8,y:rect.y-12,w:rect.width,h:rect.height};
+          }
+          return null;
+        })()`);
+        let icon = null;
+        if (logo && logo.w > 0) {
+          await pageValue(surface.page, `(()=>{const style=document.createElement("style");style.textContent=".pi-modal-root,.pi-modal-wrap{display:none !important;pointer-events:none !important;}";document.documentElement.appendChild(style);document.querySelectorAll(".pi-modal-root").forEach((node)=>node.remove());return 1;})()`);
+          const points = [
+            [logo.x, logo.y],
+            [logo.left + 8, logo.top + 8],
+            [logo.left + logo.w - 8, logo.top + 8],
+            [logo.left + 8, logo.top + logo.h - 8]
+          ];
+          for (const [x, y] of points) {
+            await surface.page.call("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+            await sleep(350);
+            icon = await iconAt();
+            if (icon) break;
+          }
+        }
+        if (icon) {
+          await surface.page.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: icon.x, y: icon.y });
+          await sleep(200);
+          await surface.page.call("Input.dispatchMouseEvent", { type: "mousePressed", x: icon.x, y: icon.y, button: "left", clickCount: 1 });
+          await surface.page.call("Input.dispatchMouseEvent", { type: "mouseReleased", x: icon.x, y: icon.y, button: "left", clickCount: 1 });
+        }
+        let under = "";
+        if (!icon && logo) {
+          under = await pageValue(surface.page, `(()=>{
+            const el=document.elementFromPoint(${Number(logo.x)||0},${Number(logo.y)||0});
+            if(!el) return "none";
+            const parent=el.parentElement;
+            return el.tagName+":"+String(el.className||"").slice(0,60)+" < "+(parent?parent.tagName+":"+String(parent.className||"").slice(0,60):"");
+          })()`);
+        }
+        clicked = { found: icon ? 1 : 0, stored: icon ? 1 : 0, kind: icon ? "hover" : "", logo: logo ? 1 : 0, hosts: logo && logo.hosts, buttons: logo && logo.buttons, under };
+        await sleep(1500);
+        if (!clicked || !clicked.found) {
+          try {
+            const shot = await surface.page.call("Page.captureScreenshot", { format: "png" });
+            fs.writeFileSync(path.join(os.tmpdir(), "hide-page.png"), Buffer.from(shot.data, "base64"));
+          } catch (error) { /* the page can close without a picture */ }
+        }
+        clicked = clicked || { found: 0 };
+        clicked.stored = clicked.found ? 1 : 0;
+        clicked.posts = [];
+        for (const post of posts) {
+          try {
+            const body = await surface.page.call("Network.getResponseBody", { requestId: post.id });
+            const json = JSON.parse(body.body);
+            clicked.posts.push(post.status + ":" + (json.code || 0) + ":" + String(json.reason || "").slice(0, 40));
+          } catch (error) {
+            clicked.posts.push(String(post.status));
+          }
+        }
+      } finally {
+        try { surface.page.ws.close(); } catch (error) { /* page already closed */ }
+        await closeContext(surface.contextId);
+        await closeSparePages();
+      }
+      if (!clicked || !clicked.found || !clicked.stored) {
+        console.error("hide click", clicked && clicked.found, clicked && clicked.logo, clicked && clicked.hosts, clicked && clicked.buttons, clicked && clicked.under);
+        throw new Error("Hide was rejected");
+      }
+      let rose = false;
+      for (let i = 0; i < 6; i += 1) {
+        await sleep(1000);
+        await readViewers();
+        if (Number.isFinite(before) && Number.isFinite(viewers.hidden) && viewers.hidden > before) {
+          rose = true;
+          break;
+        }
+      }
+      if (!rose) {
+        console.error("hide count", before, viewers.hidden, (clicked && clicked.posts || []).join(","));
+        throw new Error("Hide was rejected");
+      }
+      visit.hideWant = false;
+      visit.hideMs = Date.now() - started;
+      visit.hid = 1;
+      if (!visit.keep) {
+        visit.status = "loggedin";
+        visit.detail = "Hid this token.";
+      }
+      emit();
+    } catch (error) {
+      visit.hideWant = false;
+      visit.hid = 0;
+      if (!visit.keep) {
+        visit.status = "error";
+        visit.detail = "Hide was rejected";
+      }
+      emit();
+    }
+  }
+
+  function startHides(url, count) {
+    if (hideRunning) throw new Error("A hide batch is already running");
+    adoptTarget(parseTarget(url));
+    const n = Math.max(1, Math.min(MAX_LIVE, Number(count) || 1));
+    const store = readStore();
+    const chosen = store.wallets.filter((wallet) => sessionReady(walletRuntime(wallet.id))).sort((a, b) => b.createdAt - a.createdAt).slice(0, n);
+    if (!chosen.length) throw new Error("Log in a wallet before hiding this token.");
+    hideRunning = true;
+    for (const wallet of chosen) {
+      const visit = walletRuntime(wallet.id);
+      visit.hideWant = true;
+      visit.hid = 0;
+      if (!visit.keep) {
+        visit.status = "hiding";
+        visit.detail = "Waiting to hide this token";
+      }
+    }
+    emit();
+    const batchStarted = Date.now();
+    const ids = chosen.map((wallet) => wallet.id);
+    pool(ids, MAX_CONCURRENCY, (id) => hideOne(id)).catch(() => {}).finally(() => {
+      const ok = ids.filter((id) => walletRuntime(id).hid === 1).length;
+      lastHideBatch = { count: ok, asked: ids.length, ms: Date.now() - batchStarted };
+      hideRunning = false;
+      if (!liveCount() && !batchRunning) shutdownBrowser();
+      readViewers().then(() => emit()).catch(() => emit());
+    });
+    return { queued: chosen.length };
+  }
+
   function stopOne(id) {
     pending = pending.filter((item) => item !== id);
     const visit = runtime.get(id);
@@ -1098,11 +1383,18 @@ function createDesk() {
     autoTimer = null;
     running = false;
     loginRunning = false;
+    hideRunning = false;
     pending = [];
     target = null;
     clearViewers();
     for (const id of runtime.keys()) {
       const visit = runtime.get(id);
+      visit.hideWant = false;
+      if (visit.status === "hiding" && !visit.keep) {
+        visit.status = sessionReady(visit) ? "loggedin" : "stopped";
+        visit.detail = sessionReady(visit) ? "Signed in. Start a visit when you want the page open." : "Hide cancelled";
+        continue;
+      }
       if (visit.status === "loggingin" && !visit.keep) {
         visit.loginWant = false;
         visit.tokens = null;
@@ -1136,33 +1428,33 @@ function createDesk() {
     }, 250);
   }
 
+  async function stampBefore(visit) {
+    if (visit.before != null) return;
+    const sample = await readViewers();
+    if (typeof sample.visiting !== "number") return;
+    visit.before = sample.visiting;
+    visit.after = sample.visiting;
+  }
+
   function markLive(visit, visiting) {
     if (!visit.keep || visit.before == null || typeof visiting !== "number") return;
-    if (visit.status === "starting" || visit.status === "queued") return;
+    if (visit.status === "starting" || visit.status === "queued" || visit.status === "reconnecting") return;
     visit.after = visiting;
-    if (!visit.added) {
-      if (visiting > visit.before) {
-        visit.added = 1;
-        visit.increaseMs = visit.subscribedAt ? Date.now() - visit.subscribedAt : null;
-        visit.roseAt = Date.now();
-        visit.fellAt = 0;
-        visit.status = "increasing";
-        visit.detail = "Added 1 viewer.";
-      } else if (visit.subscribedAt && Date.now() - visit.subscribedAt > WATCH_MS && visit.status === "holding") {
-        visit.status = "flat";
-        visit.detail = "Page is open. This wallet did not move the viewer count.";
-      }
-      return;
+    if (!visit.added && visiting > visit.before) {
+      visit.added = 1;
+      visit.increaseMs = visit.subscribedAt ? Date.now() - visit.subscribedAt : null;
+      visit.roseAt = Date.now();
+      visit.fellAt = 0;
     }
-    const still = visiting >= visit.before + Math.min(visit.added, 1) && visit.alive && visit.targetId;
-    if (still) {
+    if (visit.added && visit.alive) {
       visit.fellAt = 0;
       visit.status = "increasing";
       visit.detail = "Adding " + visit.added + (visit.added === 1 ? " viewer now." : " viewers now.");
-    } else if (visit.roseAt) {
-      if (!visit.fellAt) visit.fellAt = Date.now();
+      return;
+    }
+    if (!visit.added && visit.alive && visit.subscribedAt && Date.now() - visit.subscribedAt > WATCH_MS && visit.status === "holding") {
       visit.status = "flat";
-      visit.detail = "Was counted, then the extra viewer dropped.";
+      visit.detail = "Page is open. This wallet did not move the viewer count.";
     }
   }
 
@@ -1316,6 +1608,7 @@ function createDesk() {
     createWallets,
     watch,
     startLogins,
+    startHides,
     startVisits,
     stopOne,
     stopAll,

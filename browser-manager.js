@@ -150,10 +150,11 @@ function connectCdp(url) {
   });
 }
 
-function heavyRequest(params) {
+function heavyRequest(params, keepStyles) {
   const type = params.resourceType || "";
   const url = (params.request && params.request.url) || "";
-  if (type === "Image" || type === "Font" || type === "Media" || type === "Stylesheet") return true;
+  if (type === "Image" || type === "Font" || type === "Media") return true;
+  if (type === "Stylesheet" && !keepStyles) return true;
   return /tradingview|charting_library|charting-library|sentry\.io|google-analytics|googletagmanager|hotjar|doubleclick|fonts\.gstatic|fonts\.googleapis/i.test(url);
 }
 
@@ -234,7 +235,7 @@ async function closeContext(contextId) {
   logMemory("context closed");
 }
 
-async function openIsolatedPage(pageUrl, params) {
+async function openIsolatedPage(pageUrl, params, options) {
   const shared = await ensureBrowser();
   const created = await shared.cdp.call("Target.createBrowserContext", {});
   const contextId = created.browserContextId;
@@ -244,8 +245,8 @@ async function openIsolatedPage(pageUrl, params) {
     const target = await shared.cdp.call("Target.createTarget", {
       url: "about:blank",
       browserContextId: contextId,
-      width: 320,
-      height: 180
+      width: (options && options.width) || 320,
+      height: (options && options.height) || 180
     });
     liveTargets.add(target.targetId);
     let tab = null;
@@ -263,7 +264,7 @@ async function openIsolatedPage(pageUrl, params) {
       const mainFrame = tree && tree.frameTree && tree.frameTree.frame && tree.frameTree.frame.id;
       page.on("Fetch.requestPaused", (params) => {
         const nestedDocument = params.resourceType === "Document" && mainFrame && params.frameId && params.frameId !== mainFrame;
-        const fail = nestedDocument || heavyRequest(params);
+        const fail = nestedDocument || heavyRequest(params, !!(options && options.styles));
         const done = fail
           ? page.call("Fetch.failRequest", { requestId: params.requestId, errorReason: "BlockedByClient" })
           : page.call("Fetch.continueRequest", { requestId: params.requestId });

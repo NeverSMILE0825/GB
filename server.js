@@ -83,6 +83,10 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       return send(res, 200, JSON.stringify(desk.startLogins(body.url, body.count)));
     }
+    if (req.method === "POST" && url.pathname === "/api/hides") {
+      const body = await readBody(req);
+      return send(res, 200, JSON.stringify(desk.startHides(body.url, body.count)));
+    }
     if (req.method === "POST" && url.pathname === "/api/visits") {
       const body = await readBody(req);
       return send(res, 200, JSON.stringify(desk.startVisits(body.url, body.count, body.windows)));

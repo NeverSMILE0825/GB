@@ -242,7 +242,7 @@ input {
   font: inherit;
 }
 #target-url { flex: 1; }
-#visit-count, #login-count, #create-count { width: 64px; flex: none; text-align: center; }
+#visit-count, #login-count, #create-count, #hide-count { width: 64px; flex: none; text-align: center; }
 input:focus { outline: 2px solid rgba(44, 230, 214, 0.7); outline-offset: 1px; }
 
 button {

@@ -7,6 +7,7 @@ const labels = {
   queued: "Queued",
   loggingin: "Logging in",
   loggedin: "Logged in",
+  hiding: "Hiding",
   starting: "Opening",
   holding: "Checking",
   increasing: "Increasing",
@@ -16,8 +17,8 @@ const labels = {
   error: "Error"
 };
 
-const active = new Set(["queued", "loggingin", "starting", "holding", "reconnecting"]);
-const open = new Set(["queued", "loggingin", "loggedin", "starting", "holding", "reconnecting", "increasing", "flat", "error"]);
+const active = new Set(["queued", "loggingin", "hiding", "starting", "holding", "reconnecting"]);
+const open = new Set(["queued", "loggingin", "loggedin", "hiding", "starting", "holding", "reconnecting", "increasing", "flat", "error"]);
 
 function $(id) { return document.getElementById(id); }
 
@@ -64,14 +65,18 @@ function viewersCell(wallet) {
   return "0";
 }
 
-function visible(wallet) {
-  if (state.filter === "all") return true;
-  if (state.filter === "live") return open.has(wallet.status);
-  if (state.filter === "increasing") return wallet.status === "increasing";
-  if (state.filter === "flat") return wallet.status === "flat";
-  if (state.filter === "active") return active.has(wallet.status);
-  if (state.filter === "idle") return wallet.status === "idle" || wallet.status === "stopped";
+function matches(filter, wallet) {
+  if (filter === "all") return true;
+  if (filter === "live") return open.has(wallet.status);
+  if (filter === "increasing") return wallet.status === "increasing";
+  if (filter === "flat") return wallet.status === "flat";
+  if (filter === "active") return active.has(wallet.status);
+  if (filter === "idle") return wallet.status === "idle" || wallet.status === "stopped";
   return true;
+}
+
+function visible(wallet) {
+  return matches(state.filter, wallet);
 }
 
 let sessionPeak = null;
@@ -97,6 +102,14 @@ function finishedBatch(previous, snap) {
     else if (ok > 0) notify("Opened " + ok + " of " + asked + " visits.", false);
     else notify("Visits failed.", false);
   }
+  if (previous.hideRunning && !snap.hideRunning) {
+    const batch = snap.batches && snap.batches.hide;
+    const asked = batch && (batch.asked || batch.count);
+    const ok = batch ? batch.count : 0;
+    if (ok > 0 && ok === asked) notify("Hid the token with " + ok + (ok === 1 ? " wallet." : " wallets."), true);
+    else if (ok > 0) notify("Hid the token with " + ok + " of " + asked + " wallets.", false);
+    else notify("Hide failed.", false);
+  }
 }
 
 function render(snap) {
@@ -120,6 +133,7 @@ function render(snap) {
   $("stat-max").textContent = !page || sessionPeak == null ? "–" : String(sessionPeak);
   $("stat-lurkers").textContent = !page || viewers.lurkers == null ? "–" : String(viewers.lurkers);
   $("stat-traders").textContent = !page || viewers.traders == null ? "–" : String(viewers.traders);
+  $("stat-hidden").textContent = !page || viewers.hidden == null ? "–" : String(viewers.hidden);
   $("stat-viewers-sub").textContent = !page ? "Waiting for a url" : (viewers.error || "");
   $("stat-cpu").textContent = ram.cpuPct == null ? "–" : ram.cpuPct + "%";
   $("stat-sysram").textContent = ram.ramPct == null ? "–" : ram.ramPct + "%";
@@ -162,6 +176,13 @@ function render(snap) {
   if (auto.on && auto.detail) bits.push(auto.detail);
   $("status-line").textContent = bits.join(" · ");
 
+  document.querySelectorAll(".chip").forEach((chip) => {
+    const filter = chip.getAttribute("data-filter");
+    if (!chip.dataset.label) chip.dataset.label = chip.textContent.trim();
+    const count = snap.wallets.filter((wallet) => matches(filter, wallet)).length;
+    chip.textContent = chip.dataset.label + " " + count;
+  });
+
   const rows = $("rows");
   const wrap = document.querySelector(".table-wrap");
   const shown = snap.wallets.filter(visible);
@@ -191,9 +212,10 @@ function render(snap) {
     }
     html = lines.join("");
   }
-  if (rows.dataset.draw === html) return;
+  const drawKey = state.filter + "\n" + html;
+  if (rows.dataset.draw === drawKey) return;
   const top = wrap.scrollTop;
-  rows.dataset.draw = html;
+  rows.dataset.draw = drawKey;
   rows.innerHTML = html;
   wrap.scrollTop = top;
 }
@@ -242,6 +264,26 @@ $("login-form").addEventListener("submit", async (event) => {
   } catch (error) {
     $("status-line").textContent = error.message;
     notify(error.message || "Login failed.", false);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("hide-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.target.querySelector("button");
+  const count = Number($("hide-count").value);
+  button.disabled = true;
+  $("status-line").textContent = "Hiding this token…";
+  try {
+    const result = await post("/api/hides", {
+      url: $("target-url").value,
+      count
+    });
+    $("status-line").textContent = "Hiding this token with " + result.queued + " signed-in wallets.";
+  } catch (error) {
+    $("status-line").textContent = error.message;
+    notify(error.message || "Hide failed.", false);
   } finally {
     button.disabled = false;
   }
