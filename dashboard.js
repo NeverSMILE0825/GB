@@ -257,6 +257,8 @@ $("visit-form").addEventListener("submit", async (event) => {
 $("stop-all").addEventListener("click", async () => {
   try {
     await post("/api/visits/stop", {});
+    $("target-url").value = "";
+    sessionPeak = null;
     $("status-line").textContent = "Stopped the open visits.";
     notify("Stopped the open visits.", true);
   } catch (error) {
@@ -285,10 +287,6 @@ document.querySelectorAll(".chip").forEach((chip) => {
     if (state.snap) render(state.snap);
   });
 });
-
-async function refreshViewers() {
-  try { await post("/api/watch", { url: $("target-url").value }); } catch (error) { /* the visit form reports url errors */ }
-}
 
 async function setUrl() {
   const button = $("set-url");
@@ -375,4 +373,3 @@ function connect() {
 }
 
 connect();
-refreshViewers();

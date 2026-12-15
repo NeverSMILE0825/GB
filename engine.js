@@ -1230,6 +1230,9 @@ function createDesk() {
     running = false;
     loginRunning = false;
     pending = [];
+    target = null;
+    maxViewers = null;
+    viewers = { visiting: null, lurkers: null, traders: null, max: null, at: 0, error: "" };
     for (const id of runtime.keys()) {
       const visit = runtime.get(id);
       if (visit.status === "loggingin" && !visit.keep) {
