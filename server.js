@@ -15,7 +15,10 @@ const FILES = {
   "/styles.css": ["styles.css", "text/css; charset=utf-8"],
   "/app.js": ["app.js", "text/javascript; charset=utf-8"],
   "/base58.js": ["base58.js", "text/javascript; charset=utf-8"],
-  "/vendor/nacl.min.js": ["vendor/nacl.min.js", "text/javascript; charset=utf-8"]
+  "/vendor/nacl.min.js": ["vendor/nacl.min.js", "text/javascript; charset=utf-8"],
+  "/gmgn-logo.svg": ["gmgn-logo.svg", "image/svg+xml; charset=utf-8"],
+  "/gmgn-logo.png": ["gmgn-logo.png", "image/png"],
+  "/favicon.ico": ["favicon.ico", "image/x-icon"]
 };
 
 function send(res, status, body, type) {

@@ -78,15 +78,12 @@ button svg, .meter svg, .foot svg {
 }
 
 .mark {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background:
-    linear-gradient(var(--cyan), var(--cyan)) 6px 14px / 3px 10px no-repeat,
-    linear-gradient(var(--cyan), var(--cyan)) 12px 8px / 3px 16px no-repeat,
-    linear-gradient(var(--cyan), var(--cyan)) 18px 11px / 3px 13px no-repeat,
-    #123043;
-  box-shadow: inset 0 0 0 1px rgba(44, 230, 214, 0.35);
+  width: 36px;
+  height: 36px;
+  display: block;
+  flex: none;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
 }
 
 .brand-copy { display: flex; flex-direction: column; line-height: 1.1; }
