@@ -77,7 +77,28 @@ function visible(wallet) {
 let sessionPeak = null;
 let autoOn = false;
 
+function finishedBatch(previous, snap) {
+  if (!previous) return;
+  if (previous.loginRunning && !snap.loginRunning) {
+    const batch = snap.batches && snap.batches.login;
+    const asked = batch && (batch.asked || batch.count);
+    const ok = batch ? batch.count : 0;
+    if (ok > 0 && ok === asked) notify("Signed in " + ok + (ok === 1 ? " wallet." : " wallets."), true);
+    else if (ok > 0) notify("Signed in " + ok + " of " + asked + " wallets.", false);
+    else notify("Login failed.", false);
+  }
+  if (previous.batchRunning && !snap.batchRunning) {
+    const batch = snap.batches && snap.batches.visit;
+    const asked = batch && (batch.asked || batch.count);
+    const ok = batch ? batch.count : 0;
+    if (ok > 0 && ok === asked) notify("Opened " + ok + (ok === 1 ? " visit." : " visits."), true);
+    else if (ok > 0) notify("Opened " + ok + " of " + asked + " visits.", false);
+    else notify("Visits failed.", false);
+  }
+}
+
 function render(snap) {
+  const previous = state.snap;
   state.snap = snap;
   const viewers = snap.viewers || {};
   const seen = [sessionPeak, viewers.max, viewers.visiting].filter((value) => typeof value === "number");
@@ -114,6 +135,7 @@ function render(snap) {
   if (metrics.increaseCount) bits.push(metrics.increaseCount + " wallets moved the count");
   if (metrics.maxAddedPerWallet != null) bits.push("Per wallet +" + metrics.maxAddedPerWallet);
   if (snap.totals.queued) bits.push(snap.totals.queued + " waiting");
+  finishedBatch(previous, snap);
   const auto = snap.auto || {};
   autoOn = !!auto.on;
   const toggle = $("auto-toggle");
@@ -182,8 +204,10 @@ $("create-form").addEventListener("submit", async (event) => {
   try {
     const result = await post("/api/wallets", { count });
     $("status-line").textContent = "Created " + result.count + " wallets in " + result.ms + " ms.";
+    notify("Created " + result.count + (result.count === 1 ? " wallet." : " wallets."), true);
   } catch (error) {
     $("status-line").textContent = error.message;
+    notify(error.message || "Could not create wallets.", false);
   } finally {
     button.disabled = false;
   }
@@ -203,6 +227,7 @@ $("login-form").addEventListener("submit", async (event) => {
     $("status-line").textContent = "Signing in " + result.queued + " wallets. Start visits after they show Logged in.";
   } catch (error) {
     $("status-line").textContent = error.message;
+    notify(error.message || "Login failed.", false);
   } finally {
     button.disabled = false;
   }
@@ -223,6 +248,7 @@ $("visit-form").addEventListener("submit", async (event) => {
       : "Opening " + result.queued + " pages. These wallets still sign in during the visit.";
   } catch (error) {
     $("status-line").textContent = error.message;
+    notify(error.message || "Visits failed.", false);
   } finally {
     button.disabled = false;
   }
@@ -232,15 +258,23 @@ $("stop-all").addEventListener("click", async () => {
   try {
     await post("/api/visits/stop", {});
     $("status-line").textContent = "Stopped the open visits.";
+    notify("Stopped the open visits.", true);
   } catch (error) {
     $("status-line").textContent = error.message;
+    notify(error.message || "Could not stop the visits.", false);
   }
 });
 
 $("rows").addEventListener("click", async (event) => {
   const id = event.target && event.target.getAttribute && event.target.getAttribute("data-stop");
   if (!id) return;
-  try { await post("/api/visits/stop", { id }); } catch (error) { $("status-line").textContent = error.message; }
+  try {
+    await post("/api/visits/stop", { id });
+    notify("Stopped " + id + ".", true);
+  } catch (error) {
+    $("status-line").textContent = error.message;
+    notify(error.message || "Could not stop " + id + ".", false);
+  }
 });
 
 document.querySelectorAll(".chip").forEach((chip) => {
@@ -308,10 +342,11 @@ async function sendAuto(on, fromApply) {
       url: $("target-url").value
     });
     if (fromApply) notify("Changes applied.", true);
+    else notify(on ? "Auto mode on." : "Auto mode off.", true);
   } catch (error) {
     const message = error.message || "Apply changes failed.";
-    if (fromApply) notify(message, false);
-    else $("status-line").textContent = message;
+    notify(message, false);
+    if (!fromApply) $("status-line").textContent = message;
   } finally {
     toggle.disabled = false;
     apply.disabled = false;

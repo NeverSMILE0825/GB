@@ -19,8 +19,8 @@ const PAGE = "https://gmgn.ai/eth/token/" + TOKEN;
 const ENV_PATH = path.join(__dirname, ".env");
 const CHROME = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
 const ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-const CLIENT = "gmgn_web_20261210-1795-35c2c211";
-const APP_VER = "20261210-1795-35c2c211";
+const CLIENT = "gmgn_web_20261214-1896-465c7db7";
+const APP_VER = "20261214-1896-465c7db7";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const BASE_PORT = 9340;
 
@@ -109,15 +109,26 @@ function loadKeypair(slot) {
   return { publicKey: pair.publicKey, secretKey: pair.secretKey, address: b58encode(pair.publicKey) };
 }
 
-function curl(cookieFile, url, body) {
+function curl(cookieFile, url, body, wantDate) {
+  const headerFile = wantDate ? path.join(require("os").tmpdir(), "gmgn-login-date-" + crypto.randomBytes(6).toString("hex") + ".txt") : "";
   const args = ["-sS", "-b", cookieFile, "-c", cookieFile, "-A", UA, "-H", "origin: https://gmgn.ai", "-H", "referer: " + PAGE];
+  if (headerFile) args.push("-D", headerFile);
   if (body) {
     const file = path.join(require("os").tmpdir(), "gmgn-login-body-" + path.basename(cookieFile) + ".json");
     fs.writeFileSync(file, body);
     args.push("-H", "content-type: application/json", "--data-binary", "@" + file);
   }
   args.push(url);
-  return execFileSync("curl.exe", args, { encoding: "utf8" });
+  const stdout = execFileSync("curl.exe", args, { encoding: "utf8" });
+  if (!wantDate) return stdout;
+  let date = "";
+  try {
+    const headers = fs.readFileSync(headerFile, "utf8");
+    const match = headers.match(/^date:\s*(.+)$/im);
+    date = match ? match[1].trim() : "";
+  } catch (error) { /* the body still decides the login */ }
+  try { fs.unlinkSync(headerFile); } catch (error) { /* already gone */ }
+  return { body: stdout, date };
 }
 
 function viewerStat(cookieFile) {
@@ -142,8 +153,19 @@ function signInMessage(address, nonce, issuedAt, expiration) {
     + "Expiration Time: " + expiration;
 }
 
+let clockOffset = 0;
+
+function noteServerDate(date) {
+  const server = Date.parse(date);
+  if (!Number.isNaN(server)) clockOffset = server - Date.now();
+}
+
+function serverNow() {
+  return Date.now() + clockOffset;
+}
+
 function expireMs(expireAt) {
-  if (!expireAt) return Date.now() + 25 * 60 * 1000;
+  if (!expireAt) return serverNow() + 25 * 60 * 1000;
   return expireAt < 1e12 ? expireAt * 1000 : expireAt;
 }
 
@@ -158,13 +180,18 @@ function pickTokens(json) {
 
 function loginPhantom(key, params, cookieFile) {
   const query = new URLSearchParams(params).toString();
-  const nonceJson = JSON.parse(curl(
+  const nonceReply = curl(
     cookieFile,
-    "https://gmgn.ai/account/login/get_nonce?" + query + "&" + new URLSearchParams({ address: key.address, wallet_type: "Phantom" }).toString()
-  ));
+    "https://gmgn.ai/account/login/get_nonce?" + query + "&" + new URLSearchParams({ address: key.address, wallet_type: "Phantom" }).toString(),
+    null,
+    true
+  );
+  noteServerDate(nonceReply.date);
+  const nonceJson = JSON.parse(nonceReply.body);
   const nonce = nonceJson.data && nonceJson.data.nonce;
   if (!nonce) throw new Error("nonce " + (nonceJson.message || nonceJson.code));
-  const issued = new Date();
+  const stamped = nonceReply.date ? new Date(nonceReply.date) : new Date();
+  const issued = Number.isNaN(stamped.getTime()) ? new Date() : stamped;
   const expiration = new Date(issued.getTime() + 300000).toISOString();
   const message = signInMessage(key.address, nonce, issued.toISOString(), expiration);
   const signature = b58encode(nacl.sign.detached(new TextEncoder().encode(message), key.secretKey));
@@ -319,7 +346,7 @@ async function holdPage(key, slot) {
   await attachLogin(cdp, { access: tokens.access, address: key.address, slot });
   visits[slot] = { address: key.address, open: true, port: opened.port };
   const refreshLater = () => {
-    const wait = Math.max(60 * 1000, expireMs(tokens.expireAt) - Date.now() - 5 * 60 * 1000);
+    const wait = Math.max(60 * 1000, expireMs(tokens.expireAt) - serverNow() - 5 * 60 * 1000);
     setTimeout(async () => {
       try {
         if (tokens.refresh) tokens = refreshAccess(params, cookieFile, tokens.refresh);

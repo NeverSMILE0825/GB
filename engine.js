@@ -18,8 +18,8 @@ const ROOT = __dirname;
 const DATA_DIR = path.join(ROOT, "data");
 const STORE_PATH = path.join(DATA_DIR, "wallets.json");
 const ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-const CLIENT = "gmgn_web_20261210-1795-35c2c211";
-const APP_VER = "20261210-1795-35c2c211";
+const CLIENT = "gmgn_web_20261214-1896-465c7db7";
+const APP_VER = "20261214-1896-465c7db7";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const CHROME = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
 const MAX_CREATE = 1000;
@@ -92,8 +92,10 @@ function writeStore(store) {
   fs.renameSync(file, STORE_PATH);
 }
 
-function curl(cookieFile, url, body, referer) {
+function curl(cookieFile, url, body, referer, wantDate) {
+  const headerFile = wantDate ? path.join(os.tmpdir(), "gmgn-dash-date-" + crypto.randomBytes(6).toString("hex") + ".txt") : "";
   const args = ["-sS", "--max-time", "25", "-b", cookieFile, "-c", cookieFile, "-A", UA, "-H", "origin: https://gmgn.ai", "-H", "referer: " + (referer || "https://gmgn.ai/")];
+  if (headerFile) args.push("-D", headerFile);
   if (body) {
     const file = path.join(os.tmpdir(), "gmgn-dash-body-" + path.basename(cookieFile) + ".json");
     fs.writeFileSync(file, body);
@@ -102,7 +104,17 @@ function curl(cookieFile, url, body, referer) {
   args.push(url);
   return new Promise((resolve, reject) => {
     execFile("curl.exe", args, { encoding: "utf8", timeout: 30000 }, (error, stdout) => {
+      let date = "";
+      if (headerFile) {
+        try {
+          const headers = fs.readFileSync(headerFile, "utf8");
+          const match = headers.match(/^date:\s*(.+)$/im);
+          date = match ? match[1].trim() : "";
+        } catch (readError) { /* the body still decides the login */ }
+        fs.unlink(headerFile, () => {});
+      }
       if (error) reject(error);
+      else if (wantDate) resolve({ body: stdout, date });
       else resolve(stdout);
     });
   });
@@ -137,8 +149,19 @@ function signInMessage(address, nonce, issuedAt, expiration) {
     + "Expiration Time: " + expiration;
 }
 
+let clockOffset = 0;
+
+function noteServerDate(date) {
+  const server = Date.parse(date);
+  if (!Number.isNaN(server)) clockOffset = server - Date.now();
+}
+
+function serverNow() {
+  return Date.now() + clockOffset;
+}
+
 function expireMs(expireAt) {
-  if (!expireAt) return Date.now() + 25 * 60 * 1000;
+  if (!expireAt) return serverNow() + 25 * 60 * 1000;
   return expireAt < 1e12 ? expireAt * 1000 : expireAt;
 }
 
@@ -153,15 +176,20 @@ function pickTokens(json) {
 
 async function loginPhantom(key, params, cookieFile, referer) {
   const query = new URLSearchParams(params).toString();
-  const nonceJson = JSON.parse(await curl(
+  const nonceReply = await curl(
     cookieFile,
     "https://gmgn.ai/account/login/get_nonce?" + query + "&" + new URLSearchParams({ address: key.address, wallet_type: "Phantom" }).toString(),
     null,
-    referer
-  ));
+    referer,
+    true
+  );
+  noteServerDate(nonceReply.date);
+  const nonceJson = JSON.parse(nonceReply.body);
   const nonce = nonceJson.data && nonceJson.data.nonce;
   if (!nonce) throw new Error("nonce " + (nonceJson.message || nonceJson.code));
-  const issued = new Date();
+  // This PC's clock can run hours ahead of GMGN. A future Issued At is rejected as an invalid login message.
+  const stamped = nonceReply.date ? new Date(nonceReply.date) : new Date();
+  const issued = Number.isNaN(stamped.getTime()) ? new Date() : stamped;
   const expiration = new Date(issued.getTime() + 300000).toISOString();
   const message = signInMessage(key.address, nonce, issued.toISOString(), expiration);
   const signature = b58encode(nacl.sign.detached(new TextEncoder().encode(message), key.secretKey));
@@ -787,7 +815,7 @@ function createDesk() {
   }
 
   function sessionReady(visit) {
-    return !!(visit && visit.tokens && visit.tokens.access && visit.params && visit.params.device_id && visit.params.fp_did && expireMs(visit.tokens.expireAt) > Date.now() + 60000);
+    return !!(visit && visit.tokens && visit.tokens.access && visit.params && visit.params.device_id && visit.params.fp_did && expireMs(visit.tokens.expireAt) > serverNow() + 60000);
   }
 
   function stopVisit(id, status, detail) {
@@ -824,7 +852,7 @@ function createDesk() {
     const visit = runtime.get(id);
     if (!visit || !visit.tokens) return;
     if (visit.refreshTimer) clearTimeout(visit.refreshTimer);
-    const wait = Math.max(60 * 1000, expireMs(visit.tokens.expireAt) - Date.now() - 5 * 60 * 1000);
+    const wait = Math.max(60 * 1000, expireMs(visit.tokens.expireAt) - serverNow() - 5 * 60 * 1000);
     visit.refreshTimer = setTimeout(async () => {
       if (!visit.keep && visit.status !== "loggedin") return;
       const pageOpen = visit.keep;
@@ -966,7 +994,7 @@ function createDesk() {
         }
       });
       const times = ids.map((id) => walletRuntime(id).visitMs).filter((ms) => ms != null);
-      lastVisitBatch = { count: times.length, ms: Date.now() - batchStarted, avgMs: average(times) };
+      lastVisitBatch = { count: times.length, asked: ids.length, ms: Date.now() - batchStarted, avgMs: average(times) };
     } finally {
       batchRunning = false;
       pending = [];
@@ -1116,7 +1144,7 @@ function createDesk() {
     const busy = new Set(["queued", "starting", "holding", "increasing", "reconnecting", "loggingin"]);
     const available = store.wallets.filter((wallet) => {
       const visit = walletRuntime(wallet.id);
-      return !visit.keep && !busy.has(visit.status) && !sessionReady(visit);
+      return !visit.keep && !busy.has(visit.status) && !sessionReady(visit) && !/locked/i.test(visit.detail || "");
     }).sort((a, b) => b.createdAt - a.createdAt);
     const chosen = available.slice(0, n);
     if (!chosen.length) throw new Error("Create a wallet first, or every wallet is already signed in.");
@@ -1133,7 +1161,7 @@ function createDesk() {
     const ids = chosen.map((wallet) => wallet.id);
     pool(ids, LOGIN_SLOTS, (id) => loginOne(id)).catch(() => {}).finally(() => {
       const ok = ids.filter((id) => walletRuntime(id).status === "loggedin").length;
-      lastLoginBatch = { count: ok, ms: Date.now() - batchStarted };
+      lastLoginBatch = { count: ok, asked: ids.length, ms: Date.now() - batchStarted };
       loginRunning = false;
       emit();
     });
