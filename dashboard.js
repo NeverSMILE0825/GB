@@ -58,10 +58,10 @@ function mem(mb) {
 }
 
 function viewersCell(wallet) {
-  if (wallet.before == null) return "–";
-  const after = wallet.after == null ? "…" : String(wallet.after);
-  const own = wallet.added || 0;
-  return wallet.before + " → " + after + (own > 0 ? " +" + own : "");
+  if (wallet.before == null || wallet.after == null) return "–";
+  const delta = Number(wallet.after) - Number(wallet.before);
+  if (delta > 0) return "+" + delta;
+  return "0";
 }
 
 function visible(wallet) {
