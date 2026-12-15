@@ -111,3 +111,14 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, "127.0.0.1", () => {
   console.log("dashboard http://127.0.0.1:" + PORT + "/");
 });
+
+let closing = false;
+function halt() {
+  if (closing) return;
+  closing = true;
+  try { desk.shutdown(); } catch (error) { /* the browser is already gone */ }
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 1000).unref();
+}
+process.on("SIGINT", halt);
+process.on("SIGTERM", halt);

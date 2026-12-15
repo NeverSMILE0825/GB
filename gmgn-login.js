@@ -9,7 +9,8 @@
 const fs = require("fs");
 const crypto = require("crypto");
 const path = require("path");
-const { spawn, execFileSync } = require("child_process");
+const { execFileSync } = require("child_process");
+const { openIsolatedPage, closeContext, closeSparePages, lightenPage } = require("./browser-manager");
 const nacl = require("./vendor/nacl.min.js");
 
 const TOKEN = process.argv[2] || "0x058fb4f190e88e0adf2167eb72a9fcb708b435cc";
@@ -17,12 +18,10 @@ const HOLD = Math.max(1, Number(process.argv[3] || 2));
 const START = Math.max(0, Number(process.argv[4] || 0));
 const PAGE = "https://gmgn.ai/eth/token/" + TOKEN;
 const ENV_PATH = path.join(__dirname, ".env");
-const CHROME = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
 const ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const CLIENT = "gmgn_web_20261214-1896-465c7db7";
 const APP_VER = "20261214-1896-465c7db7";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-const BASE_PORT = 9340;
 
 function b58encode(source) {
   const digits = [0];
@@ -218,49 +217,6 @@ function refreshAccess(params, cookieFile, refreshToken) {
   return tokens;
 }
 
-function connectCdp(url) {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url);
-    const pending = new Map();
-    let seq = 1;
-    ws.addEventListener("open", () => {
-      resolve({
-        ws,
-        call(method, params) {
-          const id = seq++;
-          return new Promise((res, rej) => {
-            const timer = setTimeout(() => rej(new Error("cdp " + method)), 20000);
-            pending.set(id, { res, rej, timer });
-            ws.send(JSON.stringify({ id, method, params }));
-          });
-        }
-      });
-    });
-    ws.addEventListener("message", (ev) => {
-      const msg = JSON.parse(ev.data);
-      const item = pending.get(msg.id);
-      if (!item) return;
-      clearTimeout(item.timer);
-      pending.delete(msg.id);
-      if (msg.error) item.rej(new Error(msg.error.message));
-      else item.res(msg.result);
-    });
-    ws.addEventListener("error", () => reject(new Error("cdp socket")));
-  });
-}
-
-async function waitForTab(port) {
-  for (let i = 0; i < 40; i += 1) {
-    try {
-      const list = await fetch("http://127.0.0.1:" + port + "/json/list").then((r) => r.json());
-      const tab = list.find((item) => item.type === "page" && item.webSocketDebuggerUrl && /gmgn\.ai/.test(item.url || ""));
-      if (tab) return tab;
-    } catch (e) { /* chrome still starting */ }
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  throw new Error("chrome tab missing");
-}
-
 async function pageValue(cdp, expression, awaitPromise) {
   const result = await cdp.call("Runtime.evaluate", {
     expression,
@@ -305,28 +261,10 @@ async function attachLogin(cdp, session) {
   throw new Error("page socket " + JSON.stringify(last));
 }
 
-function openChrome(slot) {
-  const port = BASE_PORT + slot;
-  const profile = path.join(require("os").tmpdir(), "gmgn-stay-" + slot);
-  const chrome = spawn(CHROME, [
-    "--remote-debugging-port=" + port,
-    "--user-data-dir=" + profile,
-    "--no-first-run",
-    "--no-default-browser-check",
-    "--disable-background-timer-throttling",
-    "--disable-backgrounding-occluded-windows",
-    "--disable-renderer-backgrounding",
-    "--new-window",
-    PAGE
-  ], { detached: true, stdio: "ignore" });
-  chrome.unref();
-  return { port, chrome };
-}
-
 async function holdPage(key, slot) {
-  const opened = openChrome(slot);
-  const tab = await waitForTab(opened.port);
-  const cdp = await connectCdp(tab.webSocketDebuggerUrl);
+  const surface = await openIsolatedPage(PAGE, null);
+  const cdp = surface.page;
+  try {
   const ids = await waitForIds(cdp);
   const params = {
     device_id: ids.device,
@@ -344,7 +282,9 @@ async function holdPage(key, slot) {
   const cookieFile = path.join(require("os").tmpdir(), "gmgn-stay-" + slot + ".cookies");
   let tokens = loginPhantom(key, params, cookieFile);
   await attachLogin(cdp, { access: tokens.access, address: key.address, slot });
-  visits[slot] = { address: key.address, open: true, port: opened.port };
+  await lightenPage(cdp);
+  await closeSparePages();
+  visits[slot] = { address: key.address, open: true, contextId: surface.contextId };
   const refreshLater = () => {
     const wait = Math.max(60 * 1000, expireMs(tokens.expireAt) - serverNow() - 5 * 60 * 1000);
     setTimeout(async () => {
@@ -359,7 +299,7 @@ async function holdPage(key, slot) {
           try {
             tokens = loginPhantom(key, params, cookieFile);
             await attachLogin(cdp, { access: tokens.access, address: key.address, slot });
-            visits[slot] = { address: key.address, open: true, port: opened.port };
+            visits[slot] = { address: key.address, open: true, contextId: surface.contextId };
           } catch (again) {
             visits[slot] = { address: key.address, open: false, reason: again.message || String(again) };
           }
@@ -369,6 +309,10 @@ async function holdPage(key, slot) {
     }, wait);
   };
   refreshLater();
+  } catch (error) {
+    await closeContext(surface.contextId);
+    throw error;
+  }
 }
 
 const visits = [];
