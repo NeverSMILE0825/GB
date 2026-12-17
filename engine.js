@@ -318,7 +318,7 @@ async function waitForIds(cdp) {
 }
 
 async function attachLogin(cdp, session, pageTarget) {
-  const expression = `(async()=>{const access=${JSON.stringify(session.access)};const address=${JSON.stringify(session.address)};const token=${JSON.stringify(pageTarget.token)};const chain=${JSON.stringify(pageTarget.chain)};try{const chunk=window.webpackChunk_N_E;if(!chunk)return {ready:0,why:"nochunk"};if(!window.__dashReq){chunk.push([[Date.now()],{},(r)=>{window.__dashReq=r;}]);}const req=window.__dashReq;if(typeof req!=="function")return {ready:0,why:"noreq"};let mgrMod,sockMod;try{mgrMod=req(133226);}catch(e){return {ready:0,why:"mgr"};}if(!mgrMod||!mgrMod.A)return {ready:0,why:"shape"};const mgr=mgrMod.A.getIns();mgr.setTokens({address,access_token:access},"sol");mgr.setTokens({address,access_token:access},"eth");if(!window.__dashSock){window.__dashSock=function(r){function pick(exp){const list=[exp];if(exp&&typeof exp==="object")for(const k of Object.keys(exp))list.push(exp[k]);for(const v of list){if(v&&typeof v.getQuotationSocketMgr==="function"){const live=v.getQuotationSocketMgr();if(live)return live;}}return null;}const ids=["6686","915366","550480","423645"];if(window.__dashSockId)ids.unshift(window.__dashSockId);for(const id of ids){try{const live=pick(r(id));if(live){window.__dashSockId=id;return live;}}catch(e){}}if(!window.__dashSockScan&&r.m){window.__dashSockScan=1;for(const id of Object.keys(r.m)){let src="";try{src=Function.prototype.toString.call(r.m[id]);}catch(e){continue;}if(src.indexOf("getQuotationSocketMgr:()=>")===-1)continue;try{const live=pick(r(id));if(live){window.__dashSockId=id;return live;}}catch(e){}}}return null;};}const sock=window.__dashSock(req);const socket=sock&&sock.webSocket;if(!socket||socket.readyState!==1)return {ready:0,why:socket?"state"+socket.readyState:"sock"};const pageSock=sock.getTokenPageSocket&&sock.getTokenPageSocket();if(!pageSock||typeof pageSock.getTokenPageObservableRaw!=="function")return {ready:0,why:"pagesock"};if(!window.__dashSub||window.__dashSub.closed){window.__dashSub=pageSock.getTokenPageObservableRaw([{chain,token_address:token}]).subscribe({next(){}});}window.__dashPush=function(){try{const live=window.__dashSock(window.__dashReq);const ws=live&&live.webSocket;if(!ws||ws.readyState!==1)return 0;const atom=window.__dashReq(133226).A.getIns()._impl.getTokenAtom();const next=(atom[chain]&&atom[chain].access_token)||(atom.eth&&atom.eth.access_token)||(atom.sol&&atom.sol.access_token)||access;const snap=live.wsSocketSendParamsSnap;const lists=[];if(snap&&snap.noAccessData)lists.push(...snap.noAccessData.values());if(snap&&snap.accessData)lists.push(...snap.accessData.values());let n=0;for(const item of lists){const data=item&&item.originMessage&&item.originMessage.originData;if(!data||data.channel!=="token_page"||!next)continue;ws.send(JSON.stringify({action:data.action,channel:data.channel,f:data.f,id:data.id,data:data.data,access_token:next}));n+=1;}return n;}catch(e){return 0;}};const sent=window.__dashPush();if(!window.__dashBeat){window.__dashBeat=setInterval(()=>{try{window.__dashPush();}catch(e){}},15000);}if(!sent)return {ready:0,why:"nosend"};return {ready:1};}catch(e){return {ready:0,why:String(e&&e.message||e).slice(0,80)};}})()`;
+  const expression = `(async()=>{const access=${JSON.stringify(session.access)};const address=${JSON.stringify(session.address)};const token=${JSON.stringify(pageTarget.token)};const chain=${JSON.stringify(pageTarget.chain)};try{const chunk=window.webpackChunk_N_E;if(!chunk)return {ready:0,why:"nochunk"};if(!window.__dashReq){chunk.push([[Date.now()],{},(r)=>{window.__dashReq=r;}]);}const req=window.__dashReq;if(typeof req!=="function")return {ready:0,why:"noreq"};let mgrMod,sockMod;try{mgrMod=req(133226);}catch(e){return {ready:0,why:"mgr"};}if(!mgrMod||!mgrMod.A)return {ready:0,why:"shape"};const mgr=mgrMod.A.getIns();mgr.setTokens({address,access_token:access},"sol");mgr.setTokens({address,access_token:access},"eth");if(!window.__dashSock){window.__dashSock=function(r){function pick(exp){const list=[exp];if(exp&&typeof exp==="object")for(const k of Object.keys(exp))list.push(exp[k]);for(const v of list){if(v&&typeof v.getQuotationSocketMgr==="function"){const live=v.getQuotationSocketMgr();if(live)return live;}}return null;}const ids=["6686","915366","550480","423645"];if(window.__dashSockId)ids.unshift(window.__dashSockId);for(const id of ids){try{const live=pick(r(id));if(live){window.__dashSockId=id;return live;}}catch(e){}}if(!window.__dashSockScan&&r.m){window.__dashSockScan=1;for(const id of Object.keys(r.m)){let src="";try{src=Function.prototype.toString.call(r.m[id]);}catch(e){continue;}if(src.indexOf("getQuotationSocketMgr:()=>")===-1)continue;try{const live=pick(r(id));if(live){window.__dashSockId=id;return live;}}catch(e){}}}return null;};}const sock=window.__dashSock(req);const socket=sock&&sock.webSocket;if(!socket||socket.readyState!==1)return {ready:0,why:socket?"state"+socket.readyState:"sock"};const pageSock=sock.getTokenPageSocket&&sock.getTokenPageSocket();if(!pageSock||typeof pageSock.getTokenPageObservableRaw!=="function")return {ready:0,why:"pagesock"};if(!window.__dashSub||window.__dashSub.closed){window.__dashSub=pageSock.getTokenPageObservableRaw([{chain,token_address:token}]).subscribe({next(){}});}window.__dashVisit=${JSON.stringify({ id: "dash" + String(session.slot || "v").replace(/\W/g, ""), chain: pageTarget.chain, token: pageTarget.token })};window.__dashPush=function(){try{const live=window.__dashSock(window.__dashReq);if(!live||typeof live.send!=="function")return 0;const ws=live.webSocket;if(!ws||ws.readyState!==1)return 0;const atom=window.__dashReq(133226).A.getIns()._impl.getTokenAtom();const next=(atom[chain]&&atom[chain].access_token)||(atom.eth&&atom.eth.access_token)||(atom.sol&&atom.sol.access_token)||access;const visit=window.__dashVisit;if(!next||!visit)return 0;live.send("token_page",{id:visit.id,data:[{chain:visit.chain,token_address:visit.token}],access_token:next});return 1;}catch(e){return 0;}};const sent=window.__dashPush();if(!window.__dashBeat){window.__dashBeat=setInterval(()=>{try{window.__dashPush();}catch(e){}},15000);}if(!sent)return {ready:0,why:"nosend"};return {ready:1};}catch(e){return {ready:0,why:String(e&&e.message||e).slice(0,80)};}})()`;
   let last = null;
   for (let i = 0; i < 40; i += 1) {
     try {
@@ -330,6 +330,16 @@ async function attachLogin(cdp, session, pageTarget) {
     await sleep(400);
   }
   throw new Error("page socket " + JSON.stringify(last));
+}
+
+async function releaseLogin(cdp) {
+  const expression = `(()=>{try{if(window.__dashBeat){clearInterval(window.__dashBeat);window.__dashBeat=0;}const live=window.__dashSock&&window.__dashReq&&window.__dashSock(window.__dashReq);const visit=window.__dashVisit;if(live&&visit&&typeof live.send==="function"){live.send("token_page",{id:visit.id,data:[{chain:visit.chain,token_address:visit.token}]},"unsubscribe");}if(window.__dashSub&&typeof window.__dashSub.unsubscribe==="function"){window.__dashSub.unsubscribe();window.__dashSub=null;}window.__dashVisit=null;return 1;}catch(e){return 0;}})()`;
+  try {
+    await Promise.race([
+      pageValue(cdp, expression, true),
+      sleep(2500).then(() => null)
+    ]);
+  } catch (error) { /* closing the page still ends the visit */ }
 }
 
 function sendSubscribe(ws, access, visit, target) {
@@ -750,15 +760,21 @@ function createDesk() {
     visit.keep = false;
     visit.alive = false;
     clearTimers(visit);
-    if (visit.cdp && visit.cdp.ws) {
-      try { visit.cdp.ws.close(); } catch (error) { /* already closed */ }
-    }
+    const cdp = visit.cdp;
     visit.cdp = null;
     const contextId = visit.contextId;
     visit.contextId = "";
     visit.targetId = "";
     visit.pid = 0;
-    closeContext(contextId);
+    const finish = () => {
+      if (cdp && cdp.ws) {
+        try { cdp.ws.close(); } catch (error) { /* already closed */ }
+      }
+      closeContext(contextId);
+      if (!liveCount() && !batchRunning) shutdownBrowser();
+    };
+    if (cdp) releaseLogin(cdp).then(finish, finish);
+    else finish();
     if (status === "error") {
       visit.status = "error";
       visit.detail = detail || "Visit failed";
@@ -770,7 +786,6 @@ function createDesk() {
       visit.status = status || "stopped";
       visit.detail = detail || "";
     }
-    if (!liveCount() && !batchRunning) shutdownBrowser();
   }
 
   function armRefresh(id) {
@@ -792,7 +807,7 @@ function createDesk() {
         if (visit.tokens.refresh) visit.tokens = await refreshAccess(visit.params, visit.cookieFile, visit.tokens.refresh, referer);
         else visit.tokens = await loginPhantom(key, visit.params, visit.cookieFile, referer);
         if (pageOpen && visit.cdp && target) {
-          await attachLogin(visit.cdp, { access: visit.tokens.access, address: key.address, slot: id }, target);
+          await attachLogin(visit.cdp, { access: visit.tokens.access, address: key.address, slot: id }, pageOf(visit));
           await lightenPage(visit.cdp);
           await closeSparePages();
         }
