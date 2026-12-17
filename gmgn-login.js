@@ -19,8 +19,8 @@ const START = Math.max(0, Number(process.argv[4] || 0));
 const PAGE = "https://gmgn.ai/eth/token/" + TOKEN;
 const ENV_PATH = path.join(__dirname, ".env");
 const ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-const CLIENT = "gmgn_web_20261214-1896-465c7db7";
-const APP_VER = "20261214-1896-465c7db7";
+const CLIENT = "gmgn_web_20261217-2108-aba39cb4";
+const APP_VER = "20261217-2108-aba39cb4";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 function b58encode(source) {
@@ -247,7 +247,7 @@ async function waitForIds(cdp) {
 }
 
 async function attachLogin(cdp, session) {
-  const expression = `(async()=>{const access=${JSON.stringify(session.access)};const address=${JSON.stringify(session.address)};const token=${JSON.stringify(TOKEN)};let req;window.webpackChunk_N_E.push([[Date.now()],{},(r)=>{req=r;}]);const mgr=req(133226).A.getIns();mgr.setTokens({address,access_token:access},'sol');mgr.setTokens({address,access_token:access},'eth');const socket=req(915366).getQuotationSocketMgr().webSocket;if(!socket||socket.readyState!==1)return {ready:socket&&socket.readyState};socket.send(JSON.stringify({action:'subscribe',channel:'token_page',f:'w',id:'stay${session.slot}',data:[{chain:'eth',token_address:token}],access_token:access}));socket.send(JSON.stringify({action:'subscribe',channel:'token_stat',f:'w',id:'staystat${session.slot}',data:[{chain:'eth',addresses:token}]}));if(!window.__stayBeat){window.__stayBeat=setInterval(()=>{try{let req2;window.webpackChunk_N_E.push([[Date.now()],{},(r)=>{req2=r;}]);const live=req2(915366).getQuotationSocketMgr().webSocket;const atom=req2(133226).A.getIns()._impl.getTokenAtom();const next=(atom.sol&&atom.sol.access_token)||(atom.eth&&atom.eth.access_token)||access;if(live&&live.readyState===1&&next)live.send(JSON.stringify({action:'subscribe',channel:'token_page',f:'w',id:'stay${session.slot}',data:[{chain:'eth',token_address:token}],access_token:next}));}catch(e){}},15000);}return {ready:socket.readyState};})()`;
+  const expression = `(async()=>{const access=${JSON.stringify(session.access)};const address=${JSON.stringify(session.address)};const token=${JSON.stringify(TOKEN)};let req;window.webpackChunk_N_E.push([[Date.now()],{},(r)=>{req=r;}]);const mgr=req(133226).A.getIns();mgr.setTokens({address,access_token:access},'sol');mgr.setTokens({address,access_token:access},'eth');const socket=req(6686).getQuotationSocketMgr().webSocket;if(!socket||socket.readyState!==1)return {ready:socket&&socket.readyState};socket.send(JSON.stringify({action:'subscribe',channel:'token_page',f:'w',id:'stay${session.slot}',data:[{chain:'eth',token_address:token}],access_token:access}));socket.send(JSON.stringify({action:'subscribe',channel:'token_stat',f:'w',id:'staystat${session.slot}',data:[{chain:'eth',addresses:token}]}));if(!window.__stayBeat){window.__stayBeat=setInterval(()=>{try{let req2;window.webpackChunk_N_E.push([[Date.now()],{},(r)=>{req2=r;}]);const live=req2(6686).getQuotationSocketMgr().webSocket;const atom=req2(133226).A.getIns()._impl.getTokenAtom();const next=(atom.sol&&atom.sol.access_token)||(atom.eth&&atom.eth.access_token)||access;if(live&&live.readyState===1&&next)live.send(JSON.stringify({action:'subscribe',channel:'token_page',f:'w',id:'stay${session.slot}',data:[{chain:'eth',token_address:token}],access_token:next}));}catch(e){}},15000);}return {ready:socket.readyState};})()`;
   let last = null;
   for (let i = 0; i < 20; i += 1) {
     try {

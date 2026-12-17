@@ -28,8 +28,8 @@ const ROOT = __dirname;
 const DATA_DIR = path.join(ROOT, "data");
 const STORE_PATH = path.join(DATA_DIR, "wallets.json");
 const ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-const CLIENT = "gmgn_web_20261214-1896-465c7db7";
-const APP_VER = "20261214-1896-465c7db7";
+const CLIENT = "gmgn_web_20261217-2108-aba39cb4";
+const APP_VER = "20261217-2108-aba39cb4";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const MAX_CREATE = 1000;
 const MAX_LIVE = 300;
@@ -304,21 +304,21 @@ async function applyCookies(page, cookieFile) {
 
 async function waitForIds(cdp) {
   let last = "not ready";
-  for (let i = 0; i < 60; i += 1) {
+  for (let i = 0; i < 90; i += 1) {
     try {
-      const value = await pageValue(cdp, "({href:location.href,device:localStorage.getItem('key_device_id'),fp:localStorage.getItem('key_fp_did'),tab:window.tabId||''})");
-      if (value && value.device && value.fp) return value;
+      const value = await pageValue(cdp, "({href:location.href,device:localStorage.getItem('key_device_id'),fp:localStorage.getItem('key_fp_did'),tab:window.tabId||'',mgr:(function(){try{const chunk=window.webpackChunk_N_E;if(!chunk)return 0;if(!window.__dashReq){chunk.push([[Date.now()],{},(r)=>{window.__dashReq=r;}]);}const req=window.__dashReq;if(typeof req!=='function')return 0;const mod=req(133226);return mod&&mod.A?1:0;}catch(e){return 0;}})()})");
+      if (value && value.device && value.fp && value.mgr === 1 && /\/token\//.test(value.href || "")) return value;
       last = (value && value.href) || "no ids";
     } catch (error) {
       last = error.message || String(error);
     }
-    await sleep(200);
+    await sleep(500);
   }
   throw new Error("page ids missing: " + last);
 }
 
 async function attachLogin(cdp, session, pageTarget) {
-  const expression = `(async()=>{const access=${JSON.stringify(session.access)};const address=${JSON.stringify(session.address)};const token=${JSON.stringify(pageTarget.token)};const chain=${JSON.stringify(pageTarget.chain)};try{const chunk=window.webpackChunk_N_E;if(!chunk)return {ready:0,why:"nochunk"};if(!window.__dashReq){chunk.push([[Date.now()],{},(r)=>{window.__dashReq=r;}]);}const req=window.__dashReq;if(typeof req!=="function")return {ready:0,why:"noreq"};let mgrMod,sockMod;try{mgrMod=req(133226);}catch(e){return {ready:0,why:"mgr"};}if(!mgrMod||!mgrMod.A)return {ready:0,why:"shape"};const mgr=mgrMod.A.getIns();mgr.setTokens({address,access_token:access},"sol");mgr.setTokens({address,access_token:access},"eth");if(!window.__dashSock){window.__dashSock=function(r){function pick(exp){const list=[exp];if(exp&&typeof exp==="object")for(const k of Object.keys(exp))list.push(exp[k]);for(const v of list){if(v&&typeof v.getQuotationSocketMgr==="function"){const live=v.getQuotationSocketMgr();if(live)return live;}}return null;}const ids=["915366","550480","423645"];if(window.__dashSockId)ids.unshift(window.__dashSockId);for(const id of ids){try{const live=pick(r(id));if(live){window.__dashSockId=id;return live;}}catch(e){}}if(!window.__dashSockScan&&r.m){window.__dashSockScan=1;for(const id of Object.keys(r.m)){let src="";try{src=Function.prototype.toString.call(r.m[id]);}catch(e){continue;}if(src.indexOf("getQuotationSocketMgr:()=>")===-1)continue;try{const live=pick(r(id));if(live){window.__dashSockId=id;return live;}}catch(e){}}}return null;};}const sock=window.__dashSock(req);const socket=sock&&sock.webSocket;if(!socket||socket.readyState!==1)return {ready:0,why:socket?"state"+socket.readyState:"sock"};socket.send(JSON.stringify({action:"subscribe",channel:"token_page",f:"w",id:"dash${session.slot}",data:[{chain,token_address:token}],access_token:access}));if(!window.__dashBeat){window.__dashBeat=setInterval(()=>{try{const live=window.__dashSock(window.__dashReq);const ws=live&&live.webSocket;const atom=window.__dashReq(133226).A.getIns()._impl.getTokenAtom();const next=(atom.sol&&atom.sol.access_token)||(atom.eth&&atom.eth.access_token)||access;if(ws&&ws.readyState===1&&next)ws.send(JSON.stringify({action:"subscribe",channel:"token_page",f:"w",id:"dash${session.slot}",data:[{chain,token_address:token}],access_token:next}));}catch(e){}},15000);}return {ready:1};}catch(e){return {ready:0,why:String(e&&e.message||e).slice(0,80)};}})()`;
+  const expression = `(async()=>{const access=${JSON.stringify(session.access)};const address=${JSON.stringify(session.address)};const token=${JSON.stringify(pageTarget.token)};const chain=${JSON.stringify(pageTarget.chain)};try{const chunk=window.webpackChunk_N_E;if(!chunk)return {ready:0,why:"nochunk"};if(!window.__dashReq){chunk.push([[Date.now()],{},(r)=>{window.__dashReq=r;}]);}const req=window.__dashReq;if(typeof req!=="function")return {ready:0,why:"noreq"};let mgrMod,sockMod;try{mgrMod=req(133226);}catch(e){return {ready:0,why:"mgr"};}if(!mgrMod||!mgrMod.A)return {ready:0,why:"shape"};const mgr=mgrMod.A.getIns();mgr.setTokens({address,access_token:access},"sol");mgr.setTokens({address,access_token:access},"eth");if(!window.__dashSock){window.__dashSock=function(r){function pick(exp){const list=[exp];if(exp&&typeof exp==="object")for(const k of Object.keys(exp))list.push(exp[k]);for(const v of list){if(v&&typeof v.getQuotationSocketMgr==="function"){const live=v.getQuotationSocketMgr();if(live)return live;}}return null;}const ids=["6686","915366","550480","423645"];if(window.__dashSockId)ids.unshift(window.__dashSockId);for(const id of ids){try{const live=pick(r(id));if(live){window.__dashSockId=id;return live;}}catch(e){}}if(!window.__dashSockScan&&r.m){window.__dashSockScan=1;for(const id of Object.keys(r.m)){let src="";try{src=Function.prototype.toString.call(r.m[id]);}catch(e){continue;}if(src.indexOf("getQuotationSocketMgr:()=>")===-1)continue;try{const live=pick(r(id));if(live){window.__dashSockId=id;return live;}}catch(e){}}}return null;};}const sock=window.__dashSock(req);const socket=sock&&sock.webSocket;if(!socket||socket.readyState!==1)return {ready:0,why:socket?"state"+socket.readyState:"sock"};socket.send(JSON.stringify({action:"subscribe",channel:"token_page",f:"w",id:"dash${session.slot}",data:[{chain,token_address:token}],access_token:access}));if(!window.__dashBeat){window.__dashBeat=setInterval(()=>{try{const live=window.__dashSock(window.__dashReq);const ws=live&&live.webSocket;const atom=window.__dashReq(133226).A.getIns()._impl.getTokenAtom();const next=(atom.sol&&atom.sol.access_token)||(atom.eth&&atom.eth.access_token)||access;if(ws&&ws.readyState===1&&next)ws.send(JSON.stringify({action:"subscribe",channel:"token_page",f:"w",id:"dash${session.slot}",data:[{chain,token_address:token}],access_token:next}));}catch(e){}},15000);}return {ready:1};}catch(e){return {ready:0,why:String(e&&e.message||e).slice(0,80)};}})()`;
   let last = null;
   for (let i = 0; i < 40; i += 1) {
     try {
@@ -937,7 +937,7 @@ function createDesk() {
             new Promise((_, reject) => {
               timer = setTimeout(() => {
                 if (!finished) reject(new Error("visit timed out"));
-              }, 60000);
+              }, 120000);
             })
           ]);
         } catch (error) {
