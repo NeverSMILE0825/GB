@@ -1,6 +1,7 @@
 "use strict";
 
-const state = { filter: "live", snap: null };
+const state = { filter: "all", snap: null, query: "", page: 1 };
+const PAGE_SIZE = 40;
 
 const labels = {
   idle: "Idle",
@@ -59,10 +60,9 @@ function mem(mb) {
 }
 
 function viewersCell(wallet) {
-  if (wallet.before == null || wallet.after == null) return "–";
-  const delta = Number(wallet.after) - Number(wallet.before);
-  if (delta > 0) return "+" + delta;
-  return "0";
+  if (wallet.counted === 1) return "+1";
+  if (wallet.counted === 0) return "0";
+  return "–";
 }
 
 function matches(filter, wallet) {
@@ -101,9 +101,13 @@ function paintMulti(snap) {
       + "<td>" + esc(page.open) + "</td>"
       + "<td>" + esc(page.increasing) + "</td>"
       + "<td>" + (page.viewers == null ? "–" : esc(page.viewers)) + "</td>"
-      + "<td>" + esc(labels[page.status] || page.status) + "</td></tr>"
+      + "<td>" + (page.lurkers == null ? "–" : esc(page.lurkers)) + "</td>"
+      + "<td>" + (page.traders == null ? "–" : esc(page.traders)) + "</td>"
+      + "<td>" + (page.hidden == null ? "–" : esc(page.hidden)) + "</td>"
+      + "<td>" + esc(labels[page.status] || page.status) + "</td>"
+      + "<td>" + (page.open ? "<button class=\"stop\" type=\"button\" data-stop-page=\"" + esc(page.id) + "\">Stop</button>" : "") + "</td></tr>"
     )).join("")
-    : "<tr class=\"empty\"><td colspan=\"6\">Start the pages to see them here.</td></tr>";
+    : "<tr class=\"empty\"><td colspan=\"10\">Start the pages to see them here.</td></tr>";
   if (body.dataset.draw !== html) {
     body.dataset.draw = html;
     body.innerHTML = html;
@@ -125,6 +129,8 @@ function multiRow() {
 }
 
 function visible(wallet) {
+  const query = state.query.trim().toLowerCase();
+  if (query && String(wallet.id).toLowerCase().indexOf(query) === -1 && String(wallet.address || "").toLowerCase().indexOf(query) === -1) return false;
   return matches(state.filter, wallet);
 }
 
@@ -184,13 +190,16 @@ function render(snap) {
   $("stat-lurkers").textContent = !page || viewers.lurkers == null ? "–" : String(viewers.lurkers);
   $("stat-traders").textContent = !page || viewers.traders == null ? "–" : String(viewers.traders);
   $("stat-hidden").textContent = !page || viewers.hidden == null ? "–" : String(viewers.hidden);
-  $("stat-viewers-sub").textContent = !page ? "Waiting for a url" : (viewers.error || "");
+  const settle = snap.settle || {};
+  $("stat-viewers-sub").textContent = !page
+    ? "Waiting for a url"
+    : (settle.on ? "GMGN is still updating the viewer count." : (viewers.error || ""));
   $("stat-cpu").textContent = ram.cpuPct == null ? "–" : ram.cpuPct + "%";
   $("stat-sysram").textContent = ram.ramPct == null ? "–" : ram.ramPct + "%";
   $("stat-ram").textContent = mem(ram.totalMb);
   $("stat-ram-sub").textContent = ram.visits
-    ? "Chrome " + mem(ram.chromeMb) + " · " + mem(ram.perVisitMb) + " each"
-    : "Dashboard " + mem(ram.nodeMb);
+    ? "Chrome " + mem(ram.chromeMb) + " · " + mem(ram.perVisitMb) + " each · " + (ram.fit == null ? "–" : ram.fit) + " more fit"
+    : "Dashboard " + mem(ram.nodeMb) + (ram.fit == null ? "" : " · " + ram.fit + " visits fit");
   $("stat-wallets").textContent = String(snap.totals.wallets);
   $("stat-up").textContent = String(snap.totals.increasing);
   $("stat-flat").textContent = String(snap.totals.flat);
@@ -206,8 +215,11 @@ function render(snap) {
   const bits = ["Log in first, then start visits. Each visit is its own tab."];
   if (loginBatch) bits.push("Login " + loginBatch.count + " in " + ms(loginBatch.ms));
   if (visitBatch) bits.push("Visits " + visitBatch.count + " in " + ms(visitBatch.ms) + ", avg " + ms(visitBatch.avgMs));
+  if (snap.totals.signedIn) bits.push(snap.totals.signedIn + " signed in");
   if (snap.totals.loggedIn) bits.push(snap.totals.loggedIn + " logged in");
   if (snap.totals.loggingIn) bits.push(snap.totals.loggingIn + " signing in");
+  if (snap.client && snap.client.error) bits.push(snap.client.error);
+  else if (snap.client && snap.client.appVer) bits.push("GMGN " + snap.client.appVer);
   if (snap.lastCreate) bits.push("Created " + snap.lastCreate.count + " in " + snap.lastCreate.ms + " ms");
   if (metrics.loginCount) bits.push(metrics.loginCount + " logins · " + ms(metrics.loginMinMs) + " to " + ms(metrics.loginMaxMs));
   if (metrics.increaseCount) bits.push(metrics.increaseCount + " wallets moved the count");
@@ -224,7 +236,17 @@ function render(snap) {
     ? (auto.target == null ? "Choosing a target" : "Target " + auto.target) + " · next " + (auto.nextSec || 0) + "s"
     : "Off";
   if (auto.on && auto.detail) bits.push(auto.detail);
+  if (settle.on) bits.push("GMGN is still updating the viewer count.");
   $("status-line").textContent = snap.loggedOut ? "Logged out. The wallet table is clear." : bits.join(" · ");
+  const progress = snap.progress || {};
+  const progressLine = $("progress-line");
+  if (progress.kind && progress.asked) {
+    progressLine.hidden = false;
+    progressLine.textContent = (progress.kind === "login" ? "Signing in " : "Opening ") + progress.done + " of " + progress.asked + (progress.kind === "login" ? " wallets." : " pages.");
+  } else {
+    progressLine.hidden = true;
+    progressLine.textContent = "";
+  }
 
   paintMulti(snap);
   document.querySelectorAll(".chip").forEach((chip) => {
@@ -237,13 +259,21 @@ function render(snap) {
   const rows = $("rows");
   const wrap = document.querySelector(".table-wrap");
   const shown = snap.wallets.filter(visible);
+  const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE));
+  if (state.page > pages) state.page = pages;
+  if (state.page < 1) state.page = 1;
+  const start = (state.page - 1) * PAGE_SIZE;
+  const pageRows = shown.slice(start, start + PAGE_SIZE);
+  $("page-label").textContent = "Page " + state.page + " of " + pages;
+  $("page-prev").disabled = state.page <= 1;
+  $("page-next").disabled = state.page >= pages;
   let html;
   $("shown-count").textContent = shown.length + " shown";
-  if (!shown.length) {
+  if (!pageRows.length) {
     html = '<tr class="empty"><td colspan="9">' + (state.filter === "live" ? "Nothing live. Log wallets in, then start visits." : "Nothing in this filter.") + "</td></tr>";
   } else {
     const lines = [];
-    for (const wallet of shown) {
+    for (const wallet of pageRows) {
       const stop = open.has(wallet.status) && wallet.status !== "error"
         ? '<button class="stop" type="button" data-stop="' + esc(wallet.id) + '">Stop</button>'
         : "";
@@ -263,7 +293,7 @@ function render(snap) {
     }
     html = lines.join("");
   }
-  const drawKey = state.filter + "\n" + html;
+  const drawKey = state.filter + "\n" + state.query + "\n" + state.page + "\n" + html;
   if (rows.dataset.draw === drawKey) return;
   const top = wrap.scrollTop;
   rows.dataset.draw = drawKey;
@@ -286,6 +316,7 @@ $("create-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = event.target.querySelector("button");
   const count = Number($("create-count").value);
+  if (!window.confirm("Create " + count + " new wallets?")) return;
   button.disabled = true;
   $("status-line").textContent = "Creating " + count + " wallets…";
   try {
@@ -343,12 +374,18 @@ $("hide-form").addEventListener("submit", async (event) => {
 $("visit-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = event.target.querySelector(".primary");
+  const count = Number($("visit-count").value);
+  const fit = state.snap && state.snap.ram && state.snap.ram.fit;
+  if (typeof fit === "number" && count > fit) {
+    notify("Only about " + fit + " more visits fit in free RAM.", false);
+    return;
+  }
   button.disabled = true;
   $("status-line").textContent = "Starting visits…";
   try {
     const result = await post("/api/visits", {
       url: $("target-url").value,
-      count: Number($("visit-count").value)
+      count
     });
     $("status-line").textContent = result.signedIn
       ? "Opening " + result.queued + " pages. " + result.signedIn + " already signed in."
@@ -362,6 +399,7 @@ $("visit-form").addEventListener("submit", async (event) => {
 });
 
 $("log-out").addEventListener("click", async () => {
+  if (!window.confirm("Log out every wallet and clear the table?")) return;
   try {
     await post("/api/logout", {});
     $("target-url").value = "";
@@ -382,6 +420,7 @@ $("log-out").addEventListener("click", async () => {
 });
 
 $("stop-all").addEventListener("click", async () => {
+  if (!window.confirm("Stop all actions and reset the dashboard?")) return;
   try {
     await post("/api/visits/stop", {});
     $("target-url").value = "";
@@ -389,9 +428,10 @@ $("stop-all").addEventListener("click", async () => {
     countedPage = "";
     history = [];
     drawHistory();
-    state.filter = "live";
+    state.filter = "all";
+    state.page = 1;
     document.querySelectorAll(".chip").forEach((chip) => {
-      chip.classList.toggle("on", chip.getAttribute("data-filter") === "live");
+      chip.classList.toggle("on", chip.getAttribute("data-filter") === "all");
     });
     $("status-line").textContent = "Stopped. The dashboard is back to the start.";
     notify("Stopped. The dashboard is back to the start.", true);
@@ -418,6 +458,7 @@ document.querySelectorAll(".chip").forEach((chip) => {
     document.querySelectorAll(".chip").forEach((item) => item.classList.remove("on"));
     chip.classList.add("on");
     state.filter = chip.getAttribute("data-filter");
+    state.page = 1;
     if (state.snap) render(state.snap);
   });
 });
@@ -619,6 +660,29 @@ $("multi-start").addEventListener("click", async () => {
   } finally {
     button.disabled = false;
   }
+});
+$("multi-status").addEventListener("click", async (event) => {
+  const page = event.target && event.target.getAttribute && event.target.getAttribute("data-stop-page");
+  if (!page) return;
+  try {
+    await post("/api/pages/stop", { page });
+    $("multi-message").textContent = "Stopped that page.";
+  } catch (error) {
+    $("multi-message").textContent = error.message || "Could not stop that page.";
+  }
+});
+$("wallet-search").addEventListener("input", () => {
+  state.query = $("wallet-search").value;
+  state.page = 1;
+  if (state.snap) render(state.snap);
+});
+$("page-prev").addEventListener("click", () => {
+  state.page -= 1;
+  if (state.snap) render(state.snap);
+});
+$("page-next").addEventListener("click", () => {
+  state.page += 1;
+  if (state.snap) render(state.snap);
 });
 $("multi-stop").addEventListener("click", async () => {
   try {

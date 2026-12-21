@@ -28,8 +28,10 @@ const ROOT = __dirname;
 const DATA_DIR = path.join(ROOT, "data");
 const STORE_PATH = path.join(DATA_DIR, "wallets.json");
 const ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-const CLIENT = "gmgn_web_20261217-2108-aba39cb4";
-const APP_VER = "20261217-2108-aba39cb4";
+let CLIENT = "gmgn_web_20261217-2108-aba39cb4";
+let APP_VER = "20261217-2108-aba39cb4";
+const VISIT_MB = 420;
+const RAM_RESERVE_MB = 900;
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const MAX_CREATE = 1000;
 const MAX_LIVE = 300;
@@ -229,6 +231,20 @@ async function refreshAccess(params, cookieFile, refreshToken, referer) {
   return tokens;
 }
 
+function safeText(text) {
+  return String(text || "").replace(/eyJ[A-Za-z0-9._-]+/g, "[token]");
+}
+
+function visitError(message) {
+  const text = safeText(message);
+  if (/page ids missing|token page did not open/.test(text)) return "The token page did not finish loading.";
+  if (/page socket/.test(text)) return "The token page opened, but the viewer connection did not start.";
+  if (/visit timed out|timed out/.test(text)) return "The visit timed out while opening the token page.";
+  if (/shared browser|cdp |browser replaced/.test(text)) return "The browser could not open the token page.";
+  if (/login |nonce |invalid login|refresh /.test(text)) return "Phantom login failed. " + text.slice(0, 90);
+  return text.slice(0, 160) || "Visit failed";
+}
+
 function deviceParams() {
   return {
     device_id: crypto.randomUUID(),
@@ -243,6 +259,44 @@ function deviceParams() {
     os: "web",
     uuid: crypto.randomBytes(8).toString("hex")
   };
+}
+
+let clientInfo = { client: CLIENT, appVer: APP_VER, at: 0, error: "" };
+let clientBusy = null;
+
+function fetchText(url, cookieFile) {
+  const args = ["-sS", "--max-time", "40", "-A", UA, "-H", "origin: https://gmgn.ai", "-H", "referer: https://gmgn.ai/", "-b", cookieFile, "-c", cookieFile, url];
+  return new Promise((resolve, reject) => {
+    execFile("curl.exe", args, { encoding: "utf8", timeout: 45000, maxBuffer: 12 * 1024 * 1024 }, (error, stdout) => {
+      if (error) reject(error);
+      else resolve(stdout);
+    });
+  });
+}
+
+async function refreshClient() {
+  if (clientBusy) return clientBusy;
+  if (clientInfo.at && Date.now() - clientInfo.at < 10 * 60 * 1000 && !clientInfo.error) return clientInfo;
+  clientBusy = (async () => {
+    const cookieFile = path.join(os.tmpdir(), "gmgn-dash-stat.cookies");
+    try {
+      const html = await fetchText("https://gmgn.ai/", cookieFile);
+      const app = String(html || "").match(/\/static\/next_v1\/_next\/static\/chunks\/pages\/_app-[a-z0-9]+\.js/);
+      if (!app) throw new Error("GMGN page did not include the app script");
+      const js = await fetchText("https://gmgn.ai" + app[0], cookieFile);
+      const found = String(js || "").match(/page_version:"(20\d{6}-\d+-[0-9a-f]+)"/) || String(js || "").match(/(20\d{6}-\d+-[0-9a-f]{6,})/);
+      if (!found) throw new Error("GMGN build was not found");
+      APP_VER = found[1];
+      CLIENT = "gmgn_web_" + APP_VER;
+      clientInfo = { client: CLIENT, appVer: APP_VER, at: Date.now(), error: "" };
+    } catch (error) {
+      clientInfo = { client: CLIENT, appVer: APP_VER, at: clientInfo.at, error: safeText(error.message || "GMGN build check failed") };
+    } finally {
+      clientBusy = null;
+    }
+    return clientInfo;
+  })();
+  return clientBusy;
 }
 
 
@@ -306,7 +360,7 @@ async function waitForIds(cdp) {
   let last = "not ready";
   for (let i = 0; i < 90; i += 1) {
     try {
-      const value = await pageValue(cdp, "({href:location.href,device:localStorage.getItem('key_device_id'),fp:localStorage.getItem('key_fp_did'),tab:window.tabId||'',mgr:(function(){try{const chunk=window.webpackChunk_N_E;if(!chunk)return 0;if(!window.__dashReq){chunk.push([[Date.now()],{},(r)=>{window.__dashReq=r;}]);}const req=window.__dashReq;if(typeof req!=='function')return 0;const mod=req(133226);return mod&&mod.A?1:0;}catch(e){return 0;}})()})");
+      const value = await pageValue(cdp, "({href:location.href,device:localStorage.getItem('key_device_id'),fp:localStorage.getItem('key_fp_did'),tab:window.tabId||'',mgr:(function(){try{const chunk=window.webpackChunk_N_E;if(!chunk)return 0;if(!window.__dashReq){chunk.push([[Date.now()],{},(r)=>{window.__dashReq=r;}]);}const req=window.__dashReq;if(typeof req!=='function')return 0;function ok(mod){return !!(mod&&mod.A&&typeof mod.A.getIns==='function');}try{if(ok(req(133226)))return 1;}catch(e){}if(req.m){for(const id of Object.keys(req.m)){let src='';try{src=Function.prototype.toString.call(req.m[id]);}catch(e){continue;}if(src.indexOf('setTokens')===-1||src.indexOf('getIns')===-1)continue;try{if(ok(req(id)))return 1;}catch(e){}}}return 0;}catch(e){return 0;}})()})");
       if (value && value.device && value.fp && value.mgr === 1 && /\/token\//.test(value.href || "")) return value;
       last = (value && value.href) || "no ids";
     } catch (error) {
@@ -318,7 +372,7 @@ async function waitForIds(cdp) {
 }
 
 async function attachLogin(cdp, session, pageTarget) {
-  const expression = `(async()=>{const access=${JSON.stringify(session.access)};const address=${JSON.stringify(session.address)};const token=${JSON.stringify(pageTarget.token)};const chain=${JSON.stringify(pageTarget.chain)};try{const chunk=window.webpackChunk_N_E;if(!chunk)return {ready:0,why:"nochunk"};if(!window.__dashReq){chunk.push([[Date.now()],{},(r)=>{window.__dashReq=r;}]);}const req=window.__dashReq;if(typeof req!=="function")return {ready:0,why:"noreq"};let mgrMod,sockMod;try{mgrMod=req(133226);}catch(e){return {ready:0,why:"mgr"};}if(!mgrMod||!mgrMod.A)return {ready:0,why:"shape"};const mgr=mgrMod.A.getIns();mgr.setTokens({address,access_token:access},"sol");mgr.setTokens({address,access_token:access},"eth");if(!window.__dashSock){window.__dashSock=function(r){function pick(exp){const list=[exp];if(exp&&typeof exp==="object")for(const k of Object.keys(exp))list.push(exp[k]);for(const v of list){if(v&&typeof v.getQuotationSocketMgr==="function"){const live=v.getQuotationSocketMgr();if(live)return live;}}return null;}const ids=["6686","915366","550480","423645"];if(window.__dashSockId)ids.unshift(window.__dashSockId);for(const id of ids){try{const live=pick(r(id));if(live){window.__dashSockId=id;return live;}}catch(e){}}if(!window.__dashSockScan&&r.m){window.__dashSockScan=1;for(const id of Object.keys(r.m)){let src="";try{src=Function.prototype.toString.call(r.m[id]);}catch(e){continue;}if(src.indexOf("getQuotationSocketMgr:()=>")===-1)continue;try{const live=pick(r(id));if(live){window.__dashSockId=id;return live;}}catch(e){}}}return null;};}const sock=window.__dashSock(req);const socket=sock&&sock.webSocket;if(!socket||socket.readyState!==1)return {ready:0,why:socket?"state"+socket.readyState:"sock"};const pageSock=sock.getTokenPageSocket&&sock.getTokenPageSocket();if(!pageSock||typeof pageSock.getTokenPageObservableRaw!=="function")return {ready:0,why:"pagesock"};if(!window.__dashSub||window.__dashSub.closed){window.__dashSub=pageSock.getTokenPageObservableRaw([{chain,token_address:token}]).subscribe({next(){}});}window.__dashVisit=${JSON.stringify({ id: "dash" + String(session.slot || "v").replace(/\W/g, ""), chain: pageTarget.chain, token: pageTarget.token })};window.__dashPush=function(){try{const live=window.__dashSock(window.__dashReq);if(!live||typeof live.send!=="function")return 0;const ws=live.webSocket;if(!ws||ws.readyState!==1)return 0;const atom=window.__dashReq(133226).A.getIns()._impl.getTokenAtom();const next=(atom[chain]&&atom[chain].access_token)||(atom.eth&&atom.eth.access_token)||(atom.sol&&atom.sol.access_token)||access;const visit=window.__dashVisit;if(!next||!visit)return 0;live.send("token_page",{id:visit.id,data:[{chain:visit.chain,token_address:visit.token}],access_token:next});return 1;}catch(e){return 0;}};const sent=window.__dashPush();if(!window.__dashBeat){window.__dashBeat=setInterval(()=>{try{window.__dashPush();}catch(e){}},15000);}if(!sent)return {ready:0,why:"nosend"};return {ready:1};}catch(e){return {ready:0,why:String(e&&e.message||e).slice(0,80)};}})()`;
+  const expression = `(async()=>{const access=${JSON.stringify(session.access)};const address=${JSON.stringify(session.address)};const token=${JSON.stringify(pageTarget.token)};const chain=${JSON.stringify(pageTarget.chain)};try{const chunk=window.webpackChunk_N_E;if(!chunk)return {ready:0,why:"nochunk"};if(!window.__dashReq){chunk.push([[Date.now()],{},(r)=>{window.__dashReq=r;}]);}const req=window.__dashReq;if(typeof req!=="function")return {ready:0,why:"noreq"};if(!window.__dashMgr){window.__dashMgr=function(r){function ok(mod){return mod&&mod.A&&typeof mod.A.getIns==="function"?mod.A.getIns():null;}try{const known=ok(r(133226));if(known)return known;}catch(e){}if(r.m){for(const id of Object.keys(r.m)){let src="";try{src=Function.prototype.toString.call(r.m[id]);}catch(e){continue;}if(src.indexOf("setTokens")===-1||src.indexOf("getIns")===-1)continue;try{const found=ok(r(id));if(found)return found;}catch(e){}}}return null;};}const mgr=window.__dashMgr(req);if(!mgr||typeof mgr.setTokens!=="function")return {ready:0,why:"mgr"};mgr.setTokens({address,access_token:access},"sol");mgr.setTokens({address,access_token:access},"eth");if(!window.__dashSock){window.__dashSock=function(r){function pick(exp){const list=[exp];if(exp&&typeof exp==="object")for(const k of Object.keys(exp))list.push(exp[k]);for(const v of list){if(v&&typeof v.getQuotationSocketMgr==="function"){const live=v.getQuotationSocketMgr();if(live)return live;}}return null;}const ids=["6686","915366","550480","423645"];if(window.__dashSockId)ids.unshift(window.__dashSockId);for(const id of ids){try{const live=pick(r(id));if(live){window.__dashSockId=id;return live;}}catch(e){}}if(!window.__dashSockScan&&r.m){window.__dashSockScan=1;for(const id of Object.keys(r.m)){let src="";try{src=Function.prototype.toString.call(r.m[id]);}catch(e){continue;}if(src.indexOf("getQuotationSocketMgr:()=>")===-1)continue;try{const live=pick(r(id));if(live){window.__dashSockId=id;return live;}}catch(e){}}}return null;};}const sock=window.__dashSock(req);const socket=sock&&sock.webSocket;if(!socket||socket.readyState!==1)return {ready:0,why:socket?"state"+socket.readyState:"sock"};const pageSock=sock.getTokenPageSocket&&sock.getTokenPageSocket();if(!pageSock||typeof pageSock.getTokenPageObservableRaw!=="function")return {ready:0,why:"pagesock"};if(!window.__dashSub||window.__dashSub.closed){window.__dashSub=pageSock.getTokenPageObservableRaw([{chain,token_address:token}]).subscribe({next(){}});}window.__dashVisit=${JSON.stringify({ id: "dash" + String(session.slot || "v").replace(/\W/g, ""), chain: pageTarget.chain, token: pageTarget.token })};window.__dashPush=function(){try{const live=window.__dashSock(window.__dashReq);if(!live||typeof live.send!=="function")return 0;const ws=live.webSocket;if(!ws||ws.readyState!==1)return 0;const atom=window.__dashMgr(window.__dashReq)._impl.getTokenAtom();const next=(atom[chain]&&atom[chain].access_token)||(atom.eth&&atom.eth.access_token)||(atom.sol&&atom.sol.access_token)||access;const visit=window.__dashVisit;if(!next||!visit)return 0;live.send("token_page",{id:visit.id,data:[{chain:visit.chain,token_address:visit.token}],access_token:next});return 1;}catch(e){return 0;}};const sent=window.__dashPush();if(!window.__dashBeat){window.__dashBeat=setInterval(()=>{try{window.__dashPush();}catch(e){}},15000);}if(!sent)return {ready:0,why:"nosend"};return {ready:1};}catch(e){return {ready:0,why:String(e&&e.message||e).slice(0,80)};}})()`;
   let last = null;
   for (let i = 0; i < 40; i += 1) {
     try {
@@ -412,8 +466,12 @@ function createDesk() {
   let readChain = Promise.resolve();
   let maxViewers = null;
   let ramBusy = false;
-  let ram = { totalMb: null, chromeMb: null, nodeMb: null, perVisitMb: null, visits: 0, at: 0, cpuPct: null, ramPct: null };
+  let ram = { totalMb: null, chromeMb: null, nodeMb: null, perVisitMb: null, visits: 0, at: 0, cpuPct: null, ramPct: null, freeMb: null, fit: null };
   let ramLog = { chromeMb: null, visits: null };
+  let emitTimer = null;
+  let progress = { kind: "", done: 0, asked: 0 };
+  let settle = { on: false, from: null, until: 0 };
+  let healthBusy = false;
   let lastCpu = null;
   let autoTimer = null;
   const auto = {
@@ -440,8 +498,40 @@ function createDesk() {
   const statCookies = path.join(os.tmpdir(), "gmgn-dash-stat.cookies");
 
   function emit() {
-    const snap = snapshot();
-    for (const listener of listeners) listener(snap);
+    if (emitTimer) return;
+    emitTimer = setTimeout(() => {
+      emitTimer = null;
+      const snap = snapshot();
+      for (const listener of listeners) listener(snap);
+    }, 200);
+  }
+
+  function freeRamMb() {
+    return Math.round(os.freemem() / 1048576);
+  }
+
+  function ramFit(extraOpen) {
+    const free = freeRamMb();
+    const already = liveCount() + (extraOpen || 0);
+    const room = Math.max(0, Math.floor((free - RAM_RESERVE_MB) / VISIT_MB) - already);
+    return { freeMb: free, fit: room };
+  }
+
+  function assertRam(count) {
+    const room = ramFit(0);
+    ram.freeMb = room.freeMb;
+    ram.fit = room.fit;
+    if (count > room.fit) {
+      throw new Error("Only about " + room.fit + " more visits fit in free RAM. About " + room.freeMb + " MB is free.");
+    }
+  }
+
+  function signedInWallets(wallets) {
+    return wallets.filter((wallet) => sessionReady(walletRuntime(wallet.id)));
+  }
+
+  function noteSettle(from) {
+    settle = { on: true, from: typeof from === "number" ? from : null, until: Date.now() + 90000 };
   }
 
   function walletRuntime(id) {
@@ -461,7 +551,9 @@ function createDesk() {
         url: "",
         keep: false,
         contextId: "",
-        targetId: ""
+        targetId: "",
+        counted: null,
+        reopens: 0
       });
     }
     return runtime.get(id);
@@ -486,6 +578,7 @@ function createDesk() {
       after: visit.after,
       delta,
       added: visit.added || 0,
+      counted: visit.counted == null ? null : visit.counted,
       loginMs: visit.loginMs,
       increaseMs: visit.increaseMs,
       heldSec: heldSec(visit),
@@ -536,12 +629,19 @@ function createDesk() {
       errors: wallets.filter((item) => item.status === "error").length,
       queued: pending.length,
       loggedIn: wallets.filter((item) => item.status === "loggedin").length,
-      loggingIn: wallets.filter((item) => item.status === "loggingin").length
+      loggingIn: wallets.filter((item) => item.status === "loggingin").length,
+      signedIn: [...runtime.values()].filter((visit) => sessionReady(visit)).length
     };
+    const room = ramFit(0);
+    ram.freeMb = room.freeMb;
+    ram.fit = room.fit;
     return {
       viewers,
       target,
       liveCap: MAX_LIVE,
+      client: clientInfo,
+      progress,
+      settle: settle.on ? { on: true, from: settle.from, leftSec: Math.max(0, Math.ceil((settle.until - Date.now()) / 1000)) } : { on: false },
       running,
       loggedOut: !listed,
       loginRunning,
@@ -613,6 +713,7 @@ function createDesk() {
         const chromeMb = error ? (ram.chromeMb || 0) : (Number(String(stdout).trim()) || 0);
         const visits = liveCount();
         const totalMb = nodeMb + chromeMb;
+        const room = ramFit(0);
         const chromeRounded = Math.round(chromeMb * 10) / 10;
         const nodeRounded = Math.round(nodeMb * 10) / 10;
         ram = {
@@ -623,7 +724,9 @@ function createDesk() {
           visits,
           at: Date.now(),
           cpuPct: host.cpuPct,
-          ramPct: host.ramPct
+          ramPct: host.ramPct,
+          freeMb: room.freeMb,
+          fit: room.fit
         };
         if (chromeRounded !== ramLog.chromeMb || visits !== ramLog.visits) {
           ramLog = { chromeMb: chromeRounded, visits };
@@ -819,26 +922,27 @@ function createDesk() {
       const pageOpen = visit.keep;
       try {
         const key = keyFor(id);
-        const referer = target ? target.page : "https://gmgn.ai/";
+        const referer = (pageOf(visit) && pageOf(visit).page) || (target ? target.page : "https://gmgn.ai/");
         if (pageOpen) {
-          visit.status = "reconnecting";
-          visit.detail = "Refreshing the login";
+          visit.detail = "Refreshing the login. The token page stays open.";
           emit();
         }
         if (visit.tokens.refresh) visit.tokens = await refreshAccess(visit.params, visit.cookieFile, visit.tokens.refresh, referer);
         else visit.tokens = await loginPhantom(key, visit.params, visit.cookieFile, referer);
-        if (pageOpen && visit.cdp && target) {
+        if (pageOpen && visit.cdp && visit.keep) {
           await attachLogin(visit.cdp, { access: visit.tokens.access, address: key.address, slot: id }, pageOf(visit));
           await closeSparePages();
+          visit.detail = visit.status === "increasing"
+            ? "The page viewer count is above the count from before this visit."
+            : "Saved login is on the page.";
         }
-        if (visit.status === "reconnecting") visit.status = visit.added ? "increasing" : "holding";
         if (!pageOpen && visit.loginWant !== false) {
           visit.status = "loggedin";
           visit.detail = "Signed in. Start a visit when you want the page open.";
         }
         armRefresh(id);
       } catch (error) {
-        visit.detail = "Login refresh failed. Retrying.";
+        visit.detail = pageOpen ? "Login refresh failed. The page stays open. Retrying." : "Login refresh failed. Retrying.";
         setTimeout(() => armRefresh(id), 15000);
         emit();
       }
@@ -863,6 +967,7 @@ function createDesk() {
     visit.after = null;
     visit.contextId = "";
     visit.targetId = "";
+    await refreshClient();
     const prepared = sessionReady(visit);
     visit.detail = prepared ? "Opening the token page with the saved login" : "Opening the token page";
     emit();
@@ -947,8 +1052,8 @@ function createDesk() {
         visit.keep = true;
         return openCountedPage(id, false);
       }
-      console.error("visit " + id + " " + message.slice(0, 180));
-      stopVisit(id, "error", message);
+      console.error("visit " + id + " " + safeText(message).slice(0, 180));
+      stopVisit(id, "error", visitError(message));
       visit.loginMs = visit.loginMs || (Date.now() - started);
       emit();
     }
@@ -965,6 +1070,7 @@ function createDesk() {
       if (viewers) viewers.max = maxViewers;
       emit();
       const batchStarted = Date.now();
+      progress = { kind: "visit", done: 0, asked: ids.length };
       await pool(ids, MAX_CONCURRENCY, async (id) => {
         pending = pending.filter((item) => item !== id);
         let timer;
@@ -980,11 +1086,14 @@ function createDesk() {
           ]);
         } catch (error) {
           const visit = walletRuntime(id);
-          if (visit.keep) stopVisit(id, "error", error.message || "Visit timed out");
+          if (visit.keep) stopVisit(id, "error", visitError(error.message || "Visit timed out"));
         } finally {
           clearTimeout(timer);
+          progress.done += 1;
+          emit();
         }
       });
+      progress = { kind: "", done: 0, asked: 0 };
       const times = ids.map((id) => walletRuntime(id).visitMs).filter((ms) => ms != null);
       lastVisitBatch = { count: times.length, asked: ids.length, ms: Date.now() - batchStarted, avgMs: average(times) };
     } finally {
@@ -1056,8 +1165,8 @@ function createDesk() {
       emit();
     } catch (error) {
       if (!visit.keep) return;
-      console.error("visit " + id + " " + (error.message || String(error)).slice(0, 180));
-      stopVisit(id, "error", error.message || "Could not open the updated url");
+      console.error("visit " + id + " " + safeText(error.message || String(error)).slice(0, 180));
+      stopVisit(id, "error", visitError(error.message || "Could not open the updated url"));
       emit();
     }
   }
@@ -1101,6 +1210,7 @@ function createDesk() {
     visit.detail = "Signing in with Phantom";
     emit();
     let lastError = null;
+    await refreshClient();
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (!visit.loginWant) return;
       try {
@@ -1120,6 +1230,7 @@ function createDesk() {
         visit.status = "loggedin";
         visit.detail = "Signed in. Start a visit when you want the page open.";
         armRefresh(id);
+        progress.done += 1;
         emit();
         return;
       } catch (error) {
@@ -1131,7 +1242,8 @@ function createDesk() {
     }
     if (!visit.loginWant) return;
     visit.status = "error";
-    visit.detail = (lastError && lastError.message) || "login failed";
+    visit.detail = visitError((lastError && lastError.message) || "login failed");
+    progress.done += 1;
     visit.loginMs = Date.now() - started;
     emit();
   }
@@ -1150,6 +1262,7 @@ function createDesk() {
     const chosen = available.slice(0, n);
     if (!chosen.length) throw new Error("Create a wallet first, or every wallet is already signed in.");
     loginRunning = true;
+    progress = { kind: "login", done: 0, asked: chosen.length };
     for (const wallet of chosen) {
       const visit = walletRuntime(wallet.id);
       visit.loginWant = true;
@@ -1164,6 +1277,7 @@ function createDesk() {
       const ok = ids.filter((id) => walletRuntime(id).status === "loggedin").length;
       lastLoginBatch = { count: ok, asked: ids.length, ms: Date.now() - batchStarted };
       loginRunning = false;
+      progress = { kind: "", done: 0, asked: 0 };
       emit();
     });
     return { queued: chosen.length };
@@ -1173,7 +1287,7 @@ function createDesk() {
     listed = true;
     if (batchRunning) throw new Error("A visit batch is already running");
     if (urlMoving) throw new Error("Pages are moving to the new url.");
-    adoptTarget(parseTarget(url));
+    parseTarget(url);
     const n = Math.max(1, Math.min(MAX_LIVE, Number(count) || 1));
     if (liveCount() + n > MAX_LIVE) throw new Error("Too many visits are already open");
     const store = readStore();
@@ -1182,11 +1296,12 @@ function createDesk() {
       const visit = walletRuntime(wallet.id);
       return !visit.keep && !busy.has(visit.status);
     }).sort((a, b) => b.createdAt - a.createdAt);
-    const ready = available.filter((wallet) => sessionReady(walletRuntime(wallet.id)));
-    const rest = available.filter((wallet) => !sessionReady(walletRuntime(wallet.id)));
-    const chosen = ready.concat(rest).slice(0, n);
-    if (!chosen.length) throw new Error("Create a wallet first. Every wallet is already in a visit.");
-    const signedIn = chosen.filter((wallet) => sessionReady(walletRuntime(wallet.id))).length;
+    const ready = signedInWallets(available);
+    if (!ready.length) throw new Error("Log in a wallet before starting visits.");
+    const chosen = ready.slice(0, n);
+    assertRam(chosen.length);
+    const signedIn = chosen.length;
+    adoptTarget(parseTarget(url));
     running = true;
     pending = chosen.map((wallet) => wallet.id);
     for (const wallet of chosen) {
@@ -1194,7 +1309,9 @@ function createDesk() {
       visit.multi = false;
       visit.pageTarget = null;
       visit.status = "queued";
-      visit.detail = sessionReady(visit) ? "Waiting to open the page" : "Waiting to sign in";
+      visit.detail = "Waiting to open the page";
+      visit.counted = null;
+      visit.reopens = 0;
       visit.url = target.page;
     }
     emit();
@@ -1263,7 +1380,10 @@ function createDesk() {
               const chunk=window.webpackChunk_N_E;
               if(!chunk) throw new Error("chunk");
               if(!window.__dashReq) chunk.push([[Date.now()],{},(req)=>{window.__dashReq=req;}]);
-              const mgr=window.__dashReq(133226).A.getIns();
+              let mgr=null;
+              try{const mod=window.__dashReq(133226);if(mod&&mod.A)mgr=mod.A.getIns();}catch(e){}
+              if(!mgr&&window.__dashReq.m){for(const mid of Object.keys(window.__dashReq.m)){let src="";try{src=Function.prototype.toString.call(window.__dashReq.m[mid]);}catch(e){continue;}if(src.indexOf("setTokens")===-1||src.indexOf("getIns")===-1)continue;try{const mod=window.__dashReq(mid);if(mod&&mod.A){mgr=mod.A.getIns();break;}}catch(e){}}}
+              if(!mgr) throw new Error("mgr");
               const token={address,access_token:access,refresh_token:refresh};
               mgr.setTokens(token,"sol");
               mgr.setTokens(token,"eth");
@@ -1444,7 +1564,9 @@ function createDesk() {
       emit();
       return;
     }
+    const from = viewers && viewers.visiting;
     stopVisit(id, "stopped", "Stopped");
+    noteSettle(from);
     emit();
   }
 
@@ -1469,6 +1591,8 @@ function createDesk() {
     target = null;
     multiPages = [];
     pageStats.clear();
+    progress = { kind: "", done: 0, asked: 0 };
+    settle = { on: false, from: null, until: 0 };
     lastCreate = null;
     lastLoginBatch = null;
     lastVisitBatch = null;
@@ -1504,6 +1628,8 @@ function createDesk() {
       visit.subscribedAt = 0;
       visit.openedAt = 0;
       visit.url = "";
+      visit.counted = null;
+      visit.reopens = 0;
     }
     shutdownBrowser();
     ram = {
@@ -1633,6 +1759,7 @@ function createDesk() {
     }
     if (total > MAX_LIVE) throw new Error("The pages together can use at most " + MAX_LIVE + " wallets");
     if (liveCount() + total > MAX_LIVE) throw new Error("Too many visits are already open");
+    assertRam(total);
     listed = true;
     const store = readStore();
     const busy = new Set(["queued", "starting", "holding", "increasing", "reconnecting", "loggingin"]);
@@ -1640,10 +1767,9 @@ function createDesk() {
       const visit = walletRuntime(wallet.id);
       return !visit.keep && !busy.has(visit.status);
     }).sort((a, b) => b.createdAt - a.createdAt);
-    if (available.length < total) throw new Error("Not enough free wallets. " + available.length + " can open a page.");
-    const ready = available.filter((wallet) => sessionReady(walletRuntime(wallet.id)));
-    const rest = available.filter((wallet) => !sessionReady(walletRuntime(wallet.id)));
-    const chosen = ready.concat(rest);
+    const chosen = signedInWallets(available);
+    if (!chosen.length) throw new Error("Log in a wallet before starting visits.");
+    if (chosen.length < total) throw new Error("Not enough signed-in wallets. " + chosen.length + " can open a page.");
     let cursor = 0;
     const ids = [];
     multiPages = parsed.map((page, index) => {
@@ -1738,21 +1864,43 @@ function createDesk() {
     if (!visit.keep || visit.before == null || typeof visiting !== "number") return;
     if (visit.status === "starting" || visit.status === "queued" || visit.status === "reconnecting") return;
     visit.after = visiting;
-    if (!visit.added && visiting > visit.before) {
-      visit.added = 1;
-      visit.increaseMs = visit.subscribedAt ? Date.now() - visit.subscribedAt : null;
-      visit.roseAt = Date.now();
-      visit.fellAt = 0;
-    }
-    if (visit.added && visit.alive) {
+    const up = visiting > visit.before;
+    if (up) {
+      if (!visit.added) {
+        visit.added = 1;
+        visit.increaseMs = visit.subscribedAt ? Date.now() - visit.subscribedAt : null;
+        visit.roseAt = Date.now();
+      }
       visit.fellAt = 0;
       visit.status = "increasing";
-      visit.detail = "Adding " + visit.added + (visit.added === 1 ? " viewer now." : " viewers now.");
+      visit.detail = "The page viewer count is above the count from before this visit.";
       return;
     }
-    if (!visit.added && visit.alive && visit.subscribedAt && Date.now() - visit.subscribedAt > WATCH_MS && visit.status === "holding") {
+    if (visit.added && visit.roseAt && !visit.fellAt) visit.fellAt = Date.now();
+    if (visit.alive && visit.subscribedAt && Date.now() - visit.subscribedAt > WATCH_MS) {
       visit.status = "flat";
-      visit.detail = "Page is open. This wallet did not move the viewer count.";
+      visit.detail = visiting === visit.before
+        ? "Page is open. The viewer count is the same as before this visit."
+        : "Page is open. The viewer count is not above the count from before this visit.";
+    } else if (visit.alive) {
+      visit.status = "holding";
+      visit.detail = "Checking the viewer count.";
+    }
+  }
+
+  function assignCounted(visits, visiting) {
+    const open = visits.filter((visit) => visit.keep && visit.subscribedAt && visit.before != null);
+    if (!open.length || typeof visiting !== "number") return;
+    const baseline = Math.min(...open.map((visit) => visit.before));
+    const rise = visiting - baseline;
+    const settled = open.every((visit) => Date.now() - visit.subscribedAt > WATCH_MS);
+    for (const visit of open) {
+      if (rise >= open.length) visit.counted = 1;
+      else if (rise <= 0 && settled) visit.counted = 0;
+      else visit.counted = null;
+      if (visit.counted == null && rise > 0 && rise < open.length) {
+        visit.detail = "The page rose by " + rise + " for " + open.length + " open wallets.";
+      }
     }
   }
 
@@ -1767,19 +1915,69 @@ function createDesk() {
     }
     if (!groups.size) {
       if (target) await readViewers();
+      if (settle.on) {
+        const visiting = viewers && viewers.visiting;
+        if ((typeof visiting === "number" && settle.from != null && visiting < settle.from) || Date.now() > settle.until) {
+          settle = { on: false, from: null, until: 0 };
+        }
+      }
+      emit();
       return;
     }
     for (const group of groups.values()) {
       const current = await readPage(group.pageTarget);
       for (const visit of group.visits) markLive(visit, current.visiting);
+      assignCounted(group.visits, current.visiting);
     }
     if (target && !groups.has(target.page)) await readPage(target);
+    if (settle.on) {
+      const visiting = viewers && viewers.visiting;
+      if ((typeof visiting === "number" && settle.from != null && visiting < settle.from) || Date.now() > settle.until) {
+        settle = { on: false, from: null, until: 0 };
+      }
+    }
     emit();
+  }
+
+  async function checkVisits() {
+    if (healthBusy || batchRunning || urlMoving) return;
+    healthBusy = true;
+    const epoch = resetEpoch;
+    try {
+      for (const [id, visit] of runtime) {
+        if (epoch !== resetEpoch) return;
+        if (!visit.keep || !visit.alive || !visit.cdp) continue;
+        let lost = false;
+        try {
+          const value = await pageValue(visit.cdp, "({href:location.href,beat:!!window.__dashBeat})");
+          lost = !value || !/\/token\//.test(value.href || "") || !value.beat;
+        } catch (error) {
+          lost = true;
+        }
+        if (!lost || !visit.keep || epoch !== resetEpoch) continue;
+        if ((visit.reopens || 0) >= 1) {
+          stopVisit(id, "error", "The token page closed and did not stay open.");
+          continue;
+        }
+        visit.reopens = (visit.reopens || 0) + 1;
+        visit.detail = "The token page closed. Opening it again.";
+        visit.alive = false;
+        emit();
+        const contextId = visit.contextId;
+        visit.cdp = null;
+        visit.contextId = "";
+        visit.targetId = "";
+        closeContext(contextId);
+        visit.keep = true;
+        await openCountedPage(id, true);
+      }
+    } finally {
+      healthBusy = false;
+    }
   }
 
   setInterval(() => {
     classify().catch(() => {});
-    sampleRam().then(() => emit()).catch(() => {});
     const opening = [...runtime.values()].some((visit) => (
       visit.status === "starting" || visit.status === "queued" || visit.status === "holding" || visit.status === "reconnecting"
     ));
@@ -1787,8 +1985,13 @@ function createDesk() {
     if (!opening && liveCount() > 0 && Date.now() - lastTrimAt() > 45000) {
       trimSettledBrowser().catch(() => {});
     }
+    if (!opening) checkVisits().catch(() => {});
   }, 4000);
+  setInterval(() => {
+    sampleRam().then(() => emit()).catch(() => {});
+  }, 12000);
   sampleRam().then(() => emit()).catch(() => {});
+  refreshClient().then(() => emit()).catch(() => {});
 
   function shuffle(list) {
     const copy = list.slice();
@@ -1836,9 +2039,13 @@ function createDesk() {
         auto.detail = "Viewer count is not available yet.";
         return;
       }
+      if (settle.on) {
+        auto.detail = "GMGN is still updating the viewer count.";
+        return;
+      }
       if (auto.armedFrom != null && visiting === auto.armedFrom && !auto.waited) {
         auto.waited = true;
-        auto.detail = "Viewers are still " + visiting + ". Waiting one more interval for that change to show.";
+        auto.detail = "Viewers are still " + visiting + ". Open pages " + openVisitIds().length + ". Waiting one more interval for that change to show.";
         return;
       }
       auto.waited = false;
@@ -1855,7 +2062,7 @@ function createDesk() {
         const result = startVisits(page, move);
         auto.armedFrom = visiting;
         auto.armedAt = Date.now();
-        auto.detail = "Viewers " + visiting + ". Target " + goal + ". Opening " + result.queued + " pages.";
+        auto.detail = "Viewers " + visiting + ". Open pages " + openVisitIds().length + ". Target " + goal + ". Opening " + result.queued + " pages.";
       } else if (move < 0) {
         const ids = shuffle(openVisitIds()).slice(0, -move);
         if (!ids.length) {
@@ -1864,11 +2071,11 @@ function createDesk() {
           for (const id of ids) stopOne(id);
           auto.armedFrom = visiting;
           auto.armedAt = Date.now();
-          auto.detail = "Viewers " + visiting + ". Target " + goal + ". Closed " + ids.length + " pages.";
+          auto.detail = "Viewers " + visiting + ". Open pages " + openVisitIds().length + ". Target " + goal + ". Closed " + ids.length + " pages.";
         }
       } else {
         auto.armedFrom = null;
-        auto.detail = "Viewers " + visiting + ". Target " + goal + ".";
+        auto.detail = "Viewers " + visiting + ". Open pages " + openVisitIds().length + ". Target " + goal + ".";
       }
     } catch (error) {
       auto.detail = error.message || "Auto mode could not change viewers.";
@@ -1886,6 +2093,7 @@ function createDesk() {
     if (!Number.isFinite(intervalSec) || intervalSec < 10 || intervalSec > 3600) throw new Error("Change interval must be from 10 to 3600 seconds");
     if (body.url) adoptTarget(parseTarget(body.url));
     if (body.on && !target) throw new Error("Enter a token url first");
+    if (body.on && multiAuto.on) throw new Error("Turn multi auto off before starting auto.");
     const wasOn = auto.on;
     auto.min = min;
     auto.max = max;
@@ -1990,9 +2198,7 @@ function createDesk() {
       const visit = walletRuntime(wallet.id);
       return !visit.keep && !busy.has(visit.status);
     }).sort((a, b) => b.createdAt - a.createdAt);
-    const ready = available.filter((wallet) => sessionReady(walletRuntime(wallet.id)));
-    const rest = available.filter((wallet) => !sessionReady(walletRuntime(wallet.id)));
-    return ready.concat(rest);
+    return signedInWallets(available);
   }
 
   function openMultiWallets(page, count, alreadyQueued) {
@@ -2060,6 +2266,11 @@ function createDesk() {
           notes.push(page.autoDetail);
           continue;
         }
+        if (settle.on) {
+          page.autoDetail = "GMGN is still updating the viewer count.";
+          notes.push(page.autoDetail);
+          continue;
+        }
         page.waited = false;
         const goal = multiAuto.min + Math.floor(Math.random() * (multiAuto.max - multiAuto.min + 1));
         page.target = goal;
@@ -2121,6 +2332,7 @@ function createDesk() {
       emit();
       return snapshot().multiAuto;
     }
+    if (auto.on) throw new Error("Turn auto off before starting multi auto.");
     adoptMultiAutoPages(body.pages);
     multiAuto.on = true;
     multiAuto.detail = wasOn ? "Multi auto updated." : "Multi auto is on.";
@@ -2146,6 +2358,24 @@ function createDesk() {
     logoutAll,
     startMulti,
     stopMulti,
+    stopMultiPage(pageId) {
+      const page = multiPages.find((item) => item.id === pageId || item.page === pageId);
+      if (!page) throw new Error("That page is not open");
+      for (const id of page.walletIds.slice()) {
+        const visit = runtime.get(id);
+        if (!visit) continue;
+        if (visit.keep || visit.status === "queued" || visit.status === "starting" || visit.status === "holding" || visit.status === "increasing" || visit.status === "reconnecting") {
+          stopVisit(id, "stopped", "Stopped");
+        }
+        visit.multi = false;
+        visit.pageTarget = null;
+      }
+      page.walletIds = [];
+      page.count = 0;
+      noteSettle(null);
+      emit();
+      return { ok: true };
+    },
     shutdown() {
       stopAll();
       shutdownBrowser();

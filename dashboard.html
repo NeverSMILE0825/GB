@@ -150,6 +150,7 @@
       <span class="info" aria-hidden="true">i</span>
       <p class="status-line" id="status-line" role="status">Log wallets in first, then start visits. Each visit is its own tab in one off-screen browser.</p>
     </div>
+    <p id="progress-line" class="progress-line" hidden></p>
     <p id="toast" class="toast" role="status" hidden></p>
 
     <section class="board" aria-labelledby="board-title">
@@ -157,14 +158,20 @@
         <span class="board-ico" aria-hidden="true"></span>
         <h2 id="board-title">Wallets</h2>
         <p class="shown" id="shown-count"></p>
+        <input id="wallet-search" type="search" placeholder="Search wallet or address" spellcheck="false" aria-label="Search wallets">
         <div class="filters" role="tablist" aria-label="Filter wallets">
-          <button type="button" class="chip on" data-filter="live">Live</button>
+          <button type="button" class="chip" data-filter="live">Live</button>
           <button type="button" class="chip" data-filter="increasing">Increasing</button>
           <button type="button" class="chip" data-filter="flat">Not increasing</button>
           <button type="button" class="chip" data-filter="active">In progress</button>
-          <button type="button" class="chip" data-filter="all">All</button>
+          <button type="button" class="chip on" data-filter="all">All</button>
           <button type="button" class="chip" data-filter="idle">Idle</button>
         </div>
+      </div>
+      <div class="pager">
+        <button type="button" id="page-prev" class="ghost tiny">Previous</button>
+        <span id="page-label">Page 1</span>
+        <button type="button" id="page-next" class="ghost tiny">Next</button>
       </div>
       <div class="table-wrap">
         <table>
@@ -227,11 +234,15 @@
               <th scope="col">Open</th>
               <th scope="col">Increasing</th>
               <th scope="col">Viewers</th>
+              <th scope="col">Lurkers</th>
+              <th scope="col">Traders</th>
+              <th scope="col">Hidden By</th>
               <th scope="col">Status</th>
+              <th scope="col">Action</th>
             </tr>
           </thead>
           <tbody id="multi-status">
-            <tr class="empty"><td colspan="6">Start the pages to see them here.</td></tr>
+            <tr class="empty"><td colspan="10">Start the pages to see them here.</td></tr>
           </tbody>
         </table>
       </div>

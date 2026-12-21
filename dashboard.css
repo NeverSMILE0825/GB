@@ -331,6 +331,23 @@ button:disabled { opacity: 0.55; cursor: wait; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.progress-line {
+  flex: none;
+  margin: 0;
+  color: var(--wait);
+  font-size: 12px;
+}
+.progress-line[hidden] { display: none; }
+#wallet-search { width: 180px; height: 28px; }
+.pager {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
 
 .toast {
   position: fixed;
@@ -435,7 +452,7 @@ th {
 .ghost.on { border-color: rgba(44, 230, 214, 0.7); color: var(--cyan); }
 
 .multi-dialog {
-  width: min(820px, calc(100vw - 32px));
+  width: min(1080px, calc(100vw - 32px));
   max-height: min(720px, calc(100vh - 40px));
   margin: auto;
   padding: 0;

@@ -106,6 +106,8 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, JSON.stringify(desk.startMulti(body.pages)));
     }
     if (req.method === "POST" && url.pathname === "/api/pages/stop") {
+      const body = await readBody(req);
+      if (body.page) return send(res, 200, JSON.stringify(desk.stopMultiPage(body.page)));
       desk.stopMulti();
       return send(res, 200, JSON.stringify({ ok: true }));
     }
