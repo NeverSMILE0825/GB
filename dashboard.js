@@ -492,8 +492,10 @@ function rememberHistory(visiting, ours) {
 
 function drawHistory() {
   const svg = $("history-chart");
-  const width = 640;
-  const height = 188;
+  const width = Math.max(320, Math.round(svg.clientWidth || 640));
+  const height = Math.max(120, Math.round(svg.clientHeight || 168));
+  svg.setAttribute("viewBox", "0 0 " + width + " " + height);
+  svg.setAttribute("preserveAspectRatio", "none");
   const left = 42;
   const right = 16;
   const top = 18;
@@ -501,7 +503,7 @@ function drawHistory() {
   const plotW = width - left - right;
   const plotH = height - top - bottom;
   if (!history.length) {
-    svg.innerHTML = '<text class="chart-label" x="320" y="96" text-anchor="middle">Set a token url to draw viewer history.</text>';
+    svg.innerHTML = '<text class="chart-label" x="' + (width / 2) + '" y="' + (height / 2) + '" text-anchor="middle">Set a token url to draw viewer history.</text>';
     return;
   }
   const minT = history[0].t;
@@ -556,6 +558,8 @@ function drawHistory() {
     + '<circle cx="' + oursCoords[oursCoords.length - 1][0].toFixed(1) + '" cy="' + oursCoords[oursCoords.length - 1][1].toFixed(1) + '" r="3.2" fill="#3ee08f"/>'
     + timeLabels;
 }
+
+window.addEventListener("resize", () => drawHistory());
 
 $("sample-history").addEventListener("click", () => {
   const snap = state.snap;

@@ -152,6 +152,7 @@ main {
   justify-content: space-between;
   gap: 12px;
 }
+.history-head > div { flex: 1; min-width: 0; }
 .history h2 { margin: 0; font-size: 15px; font-weight: 650; }
 .legend {
   display: flex;
@@ -162,35 +163,6 @@ main {
   font-size: 12px;
 }
 .legend b { color: var(--ink); font-weight: 650; }
-.viewer-metrics {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 8px 0 2px;
-}
-.viewer-metric {
-  margin: 0;
-  min-width: 132px;
-  padding: 6px 10px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: rgba(8, 16, 28, 0.55);
-}
-.viewer-metric span {
-  display: block;
-  color: var(--muted);
-  font-size: 11px;
-}
-.viewer-metric b {
-  display: block;
-  margin-top: 1px;
-  color: var(--cyan);
-  font-size: 1.35rem;
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  line-height: 1.1;
-}
-.viewer-metric.ours b { color: var(--good); }
 .legend .swatch {
   display: inline-block;
   width: 10px;

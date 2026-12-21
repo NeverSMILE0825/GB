@@ -25,19 +25,10 @@
         <div class="history-head">
           <div>
             <h2>Viewer history</h2>
-            <div class="viewer-metrics">
-              <p class="viewer-metric">
-                <span>Real viewers</span>
-                <b id="stat-viewers">–</b>
-              </p>
-              <p class="viewer-metric ours">
-                <span>Increased by this app</span>
-                <b id="stat-ours">–</b>
-              </p>
-            </div>
             <p class="legend">
-              <span class="swatch real"></span> Real viewers
-              <span class="swatch ours"></span> Increased by this app
+              <span class="swatch real"></span> Real viewers <b id="stat-viewers">–</b>
+              <span>·</span>
+              <span class="swatch ours"></span> Increased by this app <b id="stat-ours">–</b>
               <span>·</span>
               Max viewers <b id="stat-max">–</b>
               <span>·</span>
@@ -51,7 +42,7 @@
           </div>
           <button type="button" id="sample-history" class="ghost tiny">Sample history</button>
         </div>
-        <svg id="history-chart" viewBox="0 0 640 188" role="img" aria-label="Viewer count over time for the current token"></svg>
+        <svg id="history-chart" viewBox="0 0 640 168" preserveAspectRatio="none" role="img" aria-label="Viewer count over time for the current token"></svg>
       </article>
 
       <div class="stat-grid">
