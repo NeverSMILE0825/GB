@@ -179,7 +179,7 @@ main {
   font-size: 11px;
   min-height: 14px;
 }
-#history-chart { display: block; width: 100%; height: 168px; }
+#history-chart { display: block; width: 100%; height: 200px; }
 
 .stat-grid {
   display: grid;
@@ -507,7 +507,7 @@ th {
 
 @media (max-width: 980px) {
   .hero { grid-template-columns: 1fr; }
-  #history-chart { height: 140px; }
+  #history-chart { height: 168px; }
 }
 @media (max-width: 860px) {
   .meter, .meter.wide { grid-column: span 6; }
