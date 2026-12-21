@@ -808,7 +808,6 @@ function createDesk() {
         else visit.tokens = await loginPhantom(key, visit.params, visit.cookieFile, referer);
         if (pageOpen && visit.cdp && target) {
           await attachLogin(visit.cdp, { access: visit.tokens.access, address: key.address, slot: id }, pageOf(visit));
-          await lightenPage(visit.cdp);
           await closeSparePages();
         }
         if (visit.status === "reconnecting") visit.status = visit.added ? "increasing" : "holding";
@@ -847,7 +846,10 @@ function createDesk() {
     visit.detail = prepared ? "Opening the token page with the saved login" : "Opening the token page";
     emit();
     try {
-      const surface = await openIsolatedPage(pageTarget.page, prepared ? visit.params : null);
+      const surface = await openIsolatedPage(pageTarget.page, prepared ? visit.params : null, { width: 1280, height: 800, page: true });
+      try {
+        await surface.page.call("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+      } catch (error) { /* the token page can still load at its own size */ }
       if (!visit.keep) {
         closeContext(surface.contextId);
         try { surface.page.ws.close(); } catch (error) { /* stopped while opening */ }
@@ -905,7 +907,6 @@ function createDesk() {
       }
       await stampBefore(visit);
       await attachLogin(visit.cdp, { access: visit.tokens.access, address: key.address, slot: id }, pageTarget);
-      await lightenPage(visit.cdp);
       await closeSparePages();
       visit.visitMs = Date.now() - started;
       visit.alive = true;
@@ -1020,7 +1021,6 @@ function createDesk() {
       if (!visit.keep) return;
       await stampBefore(visit);
       await attachLogin(visit.cdp, { access: visit.tokens.access, address: key.address, slot: id }, pageTarget);
-      await lightenPage(visit.cdp);
       await closeSparePages();
       visit.visitMs = Date.now() - started;
       visit.alive = true;
