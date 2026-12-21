@@ -403,6 +403,7 @@ function createDesk() {
   let batchRunning = false;
   let loginRunning = false;
   let listed = true;
+  let resetEpoch = 0;
   let urlMoving = false;
   let lastCreate = null;
   let lastLoginBatch = null;
@@ -783,15 +784,18 @@ function createDesk() {
     visit.contextId = "";
     visit.targetId = "";
     visit.pid = 0;
+    const epoch = resetEpoch;
     const finish = () => {
       if (cdp && cdp.ws) {
         try { cdp.ws.close(); } catch (error) { /* already closed */ }
       }
       closeContext(contextId);
+      if (epoch !== resetEpoch) return;
       if (!liveCount() && !batchRunning) shutdownBrowser();
     };
     if (cdp) releaseLogin(cdp).then(finish, finish);
     else finish();
+    if (epoch !== resetEpoch) return;
     if (status === "error") {
       visit.status = "error";
       visit.detail = detail || "Visit failed";
@@ -924,6 +928,7 @@ function createDesk() {
       }
       await stampBefore(visit);
       await attachLogin(visit.cdp, { access: visit.tokens.access, address: key.address, slot: id }, pageTarget);
+      if (!visit.keep) return;
       await closeSparePages();
       visit.visitMs = Date.now() - started;
       visit.alive = true;
@@ -1038,6 +1043,7 @@ function createDesk() {
       if (!visit.keep) return;
       await stampBefore(visit);
       await attachLogin(visit.cdp, { access: visit.tokens.access, address: key.address, slot: id }, pageTarget);
+      if (!visit.keep) return;
       await closeSparePages();
       visit.visitMs = Date.now() - started;
       visit.alive = true;
@@ -1374,6 +1380,7 @@ function createDesk() {
         console.error("hide count", before, viewers.hidden, (clicked && clicked.posts || []).join(","));
         throw new Error("Hide was rejected");
       }
+      if (!visit.hideWant && visit.status === "idle") return;
       visit.hideWant = false;
       visit.hideMs = Date.now() - started;
       visit.hid = 1;
@@ -1385,7 +1392,7 @@ function createDesk() {
     } catch (error) {
       visit.hideWant = false;
       visit.hid = 0;
-      if (!visit.keep) {
+      if (!visit.keep && visit.status !== "idle") {
         visit.status = "error";
         visit.detail = "Hide was rejected";
       }
@@ -1442,42 +1449,72 @@ function createDesk() {
   }
 
   function stopAll() {
+    resetEpoch += 1;
+    listed = true;
     stopMultiAuto("Multi auto is off.");
     auto.on = false;
     auto.target = null;
     auto.nextAt = 0;
     auto.detail = "Auto mode is off.";
-      auto.armedFrom = null;
-      auto.waited = false;
-      if (autoTimer) clearTimeout(autoTimer);
+    auto.armedFrom = null;
+    auto.waited = false;
+    if (autoTimer) clearTimeout(autoTimer);
     autoTimer = null;
     running = false;
     loginRunning = false;
     hideRunning = false;
+    batchRunning = false;
+    urlMoving = false;
     pending = [];
     target = null;
+    multiPages = [];
+    pageStats.clear();
+    lastCreate = null;
+    lastLoginBatch = null;
+    lastVisitBatch = null;
+    lastHideBatch = null;
     clearViewers();
-    for (const id of runtime.keys()) {
-      const visit = runtime.get(id);
+    for (const visit of runtime.values()) {
+      visit.loginWant = false;
       visit.hideWant = false;
-      if (visit.status === "hiding" && !visit.keep) {
-        visit.status = sessionReady(visit) ? "loggedin" : "stopped";
-        visit.detail = sessionReady(visit) ? "Signed in. Start a visit when you want the page open." : "Hide cancelled";
-        continue;
+      visit.keep = false;
+      visit.alive = false;
+      clearTimers(visit);
+      if (visit.cdp && visit.cdp.ws) {
+        try { visit.cdp.ws.close(); } catch (error) { /* already closed */ }
       }
-      if (visit.status === "loggingin" && !visit.keep) {
-        visit.loginWant = false;
-        visit.tokens = null;
-        clearTimers(visit);
-        visit.status = "stopped";
-        visit.detail = "Login cancelled";
-        continue;
-      }
-      if (visit.keep || visit.status === "queued" || visit.status === "starting" || visit.status === "holding" || visit.status === "increasing" || visit.status === "reconnecting") {
-        stopVisit(id, "stopped", "Stopped");
-      }
+      const contextId = visit.contextId;
+      visit.cdp = null;
+      visit.contextId = "";
+      visit.targetId = "";
+      visit.pid = 0;
+      closeContext(contextId);
+      visit.tokens = null;
+      visit.multi = false;
+      visit.pageTarget = null;
+      visit.status = "idle";
+      visit.detail = "";
+      visit.before = null;
+      visit.after = null;
+      visit.added = 0;
+      visit.loginMs = null;
+      visit.increaseMs = null;
+      visit.roseAt = 0;
+      visit.fellAt = 0;
+      visit.subscribedAt = 0;
+      visit.openedAt = 0;
+      visit.url = "";
     }
+    shutdownBrowser();
+    ram = {
+      ...ram,
+      chromeMb: 0,
+      visits: 0,
+      perVisitMb: null,
+      totalMb: ram.nodeMb
+    };
     emit();
+    sampleRam().then(() => emit()).catch(() => {});
   }
 
   function logoutAll() {

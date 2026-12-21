@@ -389,8 +389,12 @@ $("stop-all").addEventListener("click", async () => {
     countedPage = "";
     history = [];
     drawHistory();
-    $("status-line").textContent = "Stopped the open visits.";
-    notify("Stopped the open visits.", true);
+    state.filter = "live";
+    document.querySelectorAll(".chip").forEach((chip) => {
+      chip.classList.toggle("on", chip.getAttribute("data-filter") === "live");
+    });
+    $("status-line").textContent = "Stopped. The dashboard is back to the start.";
+    notify("Stopped. The dashboard is back to the start.", true);
   } catch (error) {
     $("status-line").textContent = error.message;
     notify(error.message || "Could not stop the visits.", false);
