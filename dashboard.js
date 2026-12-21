@@ -178,14 +178,16 @@ function render(snap) {
     history = [];
   }
   const viewers = page ? (snap.viewers || {}) : {};
+  const ours = page ? (snap.ours || {}) : {};
   if (page) {
     const seen = [sessionPeak, viewers.max, viewers.visiting].filter((value) => typeof value === "number");
     sessionPeak = seen.length ? Math.max(...seen) : null;
-    rememberHistory(viewers.visiting);
+    rememberHistory(viewers.visiting, ours.increase);
   }
   drawHistory();
   const ram = snap.ram || {};
   $("stat-viewers").textContent = !page || viewers.visiting == null ? "–" : String(viewers.visiting);
+  $("stat-ours").textContent = !page || ours.increase == null ? "–" : "+" + ours.increase;
   $("stat-max").textContent = !page || sessionPeak == null ? "–" : String(sessionPeak);
   $("stat-lurkers").textContent = !page || viewers.lurkers == null ? "–" : String(viewers.lurkers);
   $("stat-traders").textContent = !page || viewers.traders == null ? "–" : String(viewers.traders);
@@ -477,12 +479,13 @@ async function setUrl() {
   }
 }
 
-function rememberHistory(visiting) {
+function rememberHistory(visiting, ours) {
   if (typeof visiting !== "number") return;
   const now = Date.now();
   const last = history[history.length - 1];
-  if (last && now - last.t < 12000 && last.v === visiting) return;
-  history.push({ t: now, v: visiting });
+  const added = typeof ours === "number" ? ours : 0;
+  if (last && now - last.t < 12000 && last.v === visiting && last.ours === added) return;
+  history.push({ t: now, v: visiting, ours: added });
   const cutoff = now - 3 * 60 * 60 * 1000;
   while (history.length > 240 || (history[0] && history[0].t < cutoff)) history.shift();
 }
@@ -504,11 +507,13 @@ function drawHistory() {
   const minT = history[0].t;
   const maxT = history[history.length - 1].t;
   const span = Math.max(maxT - minT, 60000);
-  const maxV = Math.max(4, sessionPeak || 0, ...history.map((point) => point.v));
+  const maxV = Math.max(4, sessionPeak || 0, ...history.map((point) => point.v), ...history.map((point) => point.ours || 0));
   const x = (t) => left + ((t - minT) / span) * plotW;
   const y = (v) => top + (1 - v / maxV) * plotH;
   const coords = history.map((point) => [x(point.t), y(point.v)]);
   const line = coords.map((pair, index) => (index ? "L" : "M") + pair[0].toFixed(1) + " " + pair[1].toFixed(1)).join(" ");
+  const oursCoords = history.map((point) => [x(point.t), y(point.ours || 0)]);
+  const oursLine = oursCoords.map((pair, index) => (index ? "L" : "M") + pair[0].toFixed(1) + " " + pair[1].toFixed(1)).join(" ");
   const base = top + plotH;
   const area = line + " L" + coords[coords.length - 1][0].toFixed(1) + " " + base + " L" + coords[0][0].toFixed(1) + " " + base + " Z";
   let peakIndex = 0;
@@ -541,12 +546,14 @@ function drawHistory() {
     + yLines
     + '<path d="' + area + '" fill="url(#viewer-fill)"/>'
     + '<path d="' + line + '" fill="none" stroke="#2ce6d6" stroke-width="2.4" stroke-linejoin="round"/>'
+    + '<path d="' + oursLine + '" fill="none" stroke="#3ee08f" stroke-width="2.2" stroke-linejoin="round"/>'
     + '<circle cx="' + peak[0].toFixed(1) + '" cy="' + peak[1].toFixed(1) + '" r="3.5" fill="#2ce6d6"/>'
     + (samePoint ? "" : '<rect x="' + (peakX - 28).toFixed(1) + '" y="' + peakY.toFixed(1) + '" width="56" height="16" rx="8" fill="#2ce6d6"/>'
       + '<text class="chart-peak" x="' + peakX.toFixed(1) + '" y="' + (peakY + 12).toFixed(1) + '" text-anchor="middle">Peak ' + history[peakIndex].v + "</text>")
     + '<circle cx="' + now[0].toFixed(1) + '" cy="' + now[1].toFixed(1) + '" r="3.5" fill="#e7f2fb"/>'
     + '<rect x="' + (nowX - 26).toFixed(1) + '" y="' + nowY.toFixed(1) + '" width="52" height="16" rx="8" fill="#10283a" stroke="#2ce6d6"/>'
     + '<text class="chart-now" x="' + nowX.toFixed(1) + '" y="' + (nowY + 12).toFixed(1) + '" text-anchor="middle">Now ' + history[history.length - 1].v + "</text>"
+    + '<circle cx="' + oursCoords[oursCoords.length - 1][0].toFixed(1) + '" cy="' + oursCoords[oursCoords.length - 1][1].toFixed(1) + '" r="3.2" fill="#3ee08f"/>'
     + timeLabels;
 }
 
@@ -554,11 +561,12 @@ $("sample-history").addEventListener("click", () => {
   const snap = state.snap;
   const page = snap && snap.target && snap.target.page;
   const visiting = snap && snap.viewers && snap.viewers.visiting;
+  const ours = snap && snap.ours && snap.ours.increase;
   if (!page || typeof visiting !== "number") {
     notify("Set a token url before sampling history.", false);
     return;
   }
-  history.push({ t: Date.now(), v: visiting });
+  history.push({ t: Date.now(), v: visiting, ours: typeof ours === "number" ? ours : 0 });
   drawHistory();
   notify("History sample saved.", true);
 });

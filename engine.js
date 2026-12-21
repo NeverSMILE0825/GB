@@ -637,6 +637,7 @@ function createDesk() {
     ram.fit = room.fit;
     return {
       viewers,
+      ours: ourViewers(),
       target,
       liveCap: MAX_LIVE,
       client: clientInfo,
@@ -851,6 +852,24 @@ function createDesk() {
     const secret = b58decode(wallet.secret);
     const pair = nacl.sign.keyPair.fromSecretKey(secret);
     return { address: b58encode(pair.publicKey), secretKey: pair.secretKey };
+  }
+
+  function ourViewers() {
+    if (!target) return { open: 0, counted: 0, increase: null };
+    const open = [];
+    for (const visit of runtime.values()) {
+      if (!visit.keep || !visit.subscribedAt) continue;
+      const page = pageOf(visit);
+      if (!page || page.page !== target.page) continue;
+      open.push(visit);
+    }
+    const counted = open.filter((visit) => visit.counted === 1).length;
+    if (!open.length) return { open: 0, counted: 0, increase: 0 };
+    const befores = open.map((visit) => visit.before).filter((value) => typeof value === "number");
+    if (typeof viewers.visiting === "number" && befores.length) {
+      return { open: open.length, counted, increase: Math.max(0, viewers.visiting - Math.min(...befores)) };
+    }
+    return { open: open.length, counted, increase: counted || null };
   }
 
   function liveCount() {
