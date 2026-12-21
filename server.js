@@ -109,6 +109,10 @@ const server = http.createServer(async (req, res) => {
       desk.stopMulti();
       return send(res, 200, JSON.stringify({ ok: true }));
     }
+    if (req.method === "POST" && url.pathname === "/api/pages/auto") {
+      const body = await readBody(req);
+      return send(res, 200, JSON.stringify(desk.setMultiAuto(body)));
+    }
     if (req.method === "POST" && url.pathname === "/api/logout") {
       desk.logoutAll();
       return send(res, 200, JSON.stringify({ ok: true }));

@@ -452,6 +452,8 @@ th {
 .multi-row { display: grid; grid-template-columns: 1fr 96px auto; gap: 8px; align-items: center; }
 .multi-row input[type="url"] { width: 100%; }
 .multi-actions { display: flex; gap: 8px; }
+.multi-auto { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#multi-auto-readout { color: var(--cyan); }
 .multi-message { min-height: 1.2em; margin: 0; color: var(--wait); }
 .multi-dialog .table-wrap { max-height: 240px; }
 .multi-dialog td.page { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

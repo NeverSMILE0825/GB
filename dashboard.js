@@ -79,6 +79,17 @@ function paintMulti(snap) {
   const pages = (snap && snap.pages) || [];
   const live = pages.reduce((sum, page) => sum + (page.open || 0), 0);
   $("multi-open").classList.toggle("on", live > 0);
+  const multiAuto = (snap && snap.multiAuto) || {};
+  multiAutoOn = !!multiAuto.on;
+  const multiToggle = $("multi-auto-toggle");
+  if (multiToggle) {
+    multiToggle.classList.toggle("on", multiAutoOn);
+    multiToggle.setAttribute("aria-pressed", multiAutoOn ? "true" : "false");
+    $("multi-auto-label").textContent = multiAutoOn ? "Auto on" : "Auto off";
+    $("multi-auto-readout").textContent = multiAutoOn
+      ? ((multiAuto.detail || "Choosing a target") + " · next " + (multiAuto.nextSec || 0) + "s")
+      : "Off";
+  }
   const dialog = $("multi-dialog");
   if (!dialog || !dialog.open) return;
   const body = $("multi-status");
@@ -120,6 +131,7 @@ function visible(wallet) {
 let sessionPeak = null;
 let countedPage = "";
 let autoOn = false;
+let multiAutoOn = false;
 let history = [];
 
 function finishedBatch(previous, snap) {
@@ -611,6 +623,34 @@ $("multi-stop").addEventListener("click", async () => {
   } catch (error) {
     $("multi-message").textContent = error.message || "Could not stop the pages.";
   }
+});
+
+async function sendMultiAuto(on, fromApply) {
+  const toggle = $("multi-auto-toggle");
+  const apply = $("multi-auto-apply");
+  toggle.disabled = true;
+  apply.disabled = true;
+  try {
+    await post("/api/pages/auto", {
+      on,
+      min: Number($("multi-auto-min").value),
+      max: Number($("multi-auto-max").value),
+      intervalSec: Number($("multi-auto-interval").value),
+      pages: collectPages()
+    });
+    $("multi-message").textContent = fromApply ? "Auto changes applied." : (on ? "Multi auto is on." : "Multi auto is off.");
+  } catch (error) {
+    $("multi-message").textContent = error.message || "Could not change multi auto.";
+  } finally {
+    toggle.disabled = false;
+    apply.disabled = false;
+  }
+}
+
+$("multi-auto-toggle").addEventListener("click", () => sendMultiAuto(!multiAutoOn, false));
+$("multi-auto").addEventListener("submit", (event) => {
+  event.preventDefault();
+  sendMultiAuto(multiAutoOn, true);
 });
 
 $("auto-toggle").addEventListener("click", () => sendAuto(!autoOn, false));

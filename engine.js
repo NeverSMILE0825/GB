@@ -427,6 +427,15 @@ function createDesk() {
     armedAt: 0,
     waited: false
   };
+  let multiAutoTimer = null;
+  const multiAuto = {
+    on: false,
+    min: 10,
+    max: 30,
+    intervalSec: 30,
+    nextAt: 0,
+    detail: "Multi auto is off."
+  };
   const statCookies = path.join(os.tmpdir(), "gmgn-dash-stat.cookies");
 
   function emit() {
@@ -552,6 +561,14 @@ function createDesk() {
       ram,
       totals,
       pages: multiSnapshot(),
+      multiAuto: {
+        on: multiAuto.on,
+        min: multiAuto.min,
+        max: multiAuto.max,
+        intervalSec: multiAuto.intervalSec,
+        nextSec: multiAuto.nextAt ? Math.max(0, Math.ceil((multiAuto.nextAt - Date.now()) / 1000)) : 0,
+        detail: multiAuto.detail
+      },
       wallets
     };
   }
@@ -1425,6 +1442,7 @@ function createDesk() {
   }
 
   function stopAll() {
+    stopMultiAuto("Multi auto is off.");
     auto.on = false;
     auto.target = null;
     auto.nextAt = 0;
@@ -1464,6 +1482,7 @@ function createDesk() {
 
   function logoutAll() {
     listed = false;
+    stopMultiAuto("Multi auto is off.");
     auto.on = false;
     auto.target = null;
     auto.nextAt = 0;
@@ -1550,13 +1569,15 @@ function createDesk() {
         lurkers: stats.lurkers,
         traders: stats.traders,
         hidden: stats.hidden,
+        target: page.target == null ? null : page.target,
         status,
-        detail
+        detail: page.autoDetail || detail
       };
     });
   }
 
   function startMulti(entries) {
+    if (multiAuto.on) stopMultiAuto("Multi auto is off.");
     if (batchRunning) throw new Error("A visit batch is already running");
     if (urlMoving) throw new Error("Pages are moving to the new url.");
     if (!Array.isArray(entries) || !entries.length) throw new Error("Add at least one token url");
@@ -1608,7 +1629,11 @@ function createDesk() {
         token: page.token,
         page: page.page,
         count: page.count,
-        walletIds: wallets.map((wallet) => wallet.id)
+        walletIds: wallets.map((wallet) => wallet.id),
+        target: null,
+        armedFrom: null,
+        waited: false,
+        autoDetail: ""
       };
     });
     pending = ids.slice();
@@ -1618,6 +1643,7 @@ function createDesk() {
   }
 
   function stopMulti() {
+    stopMultiAuto("Multi auto is off.");
     const ids = new Set();
     for (const page of multiPages) {
       for (const id of page.walletIds) ids.add(id);
@@ -1741,6 +1767,7 @@ function createDesk() {
   function openVisitIds() {
     const ids = [];
     for (const [id, visit] of runtime) {
+      if (visit.multi) continue;
       if (visit.keep && (visit.status === "increasing" || visit.status === "flat" || visit.status === "holding")) ids.push(id);
     }
     return ids;
@@ -1845,8 +1872,229 @@ function createDesk() {
     return snapshot().auto;
   }
 
+  function stopMultiAuto(detail) {
+    multiAuto.on = false;
+    multiAuto.nextAt = 0;
+    multiAuto.detail = detail || "Multi auto is off.";
+    if (multiAutoTimer) clearTimeout(multiAutoTimer);
+    multiAutoTimer = null;
+    for (const page of multiPages) {
+      page.target = null;
+      page.armedFrom = null;
+      page.waited = false;
+      page.autoDetail = "";
+    }
+  }
+
+  function scheduleMultiAuto() {
+    if (multiAutoTimer) clearTimeout(multiAutoTimer);
+    multiAutoTimer = null;
+    if (!multiAuto.on) return;
+    multiAuto.nextAt = Date.now() + multiAuto.intervalSec * 1000;
+    multiAutoTimer = setTimeout(() => {
+      multiAutoTimer = null;
+      multiAutoTick().catch(() => {});
+    }, multiAuto.intervalSec * 1000);
+    emit();
+  }
+
+  function parseMultiPages(entries) {
+    if (!Array.isArray(entries) || !entries.length) throw new Error("Add at least one token url");
+    if (entries.length > 8) throw new Error("Use at most 8 pages");
+    const parsed = [];
+    const seen = new Set();
+    for (const entry of entries) {
+      const next = parseTarget(entry && entry.url);
+      if (seen.has(next.page)) throw new Error("Each page can only be listed once");
+      seen.add(next.page);
+      parsed.push({ chain: next.chain, token: next.token, page: next.page });
+    }
+    return parsed;
+  }
+
+  function adoptMultiAutoPages(entries) {
+    const parsed = parseMultiPages(entries);
+    const previous = new Map(multiPages.map((page) => [page.page, page]));
+    const keep = new Set(parsed.map((page) => page.page));
+    for (const page of multiPages) {
+      if (keep.has(page.page)) continue;
+      for (const id of page.walletIds) {
+        const visit = runtime.get(id);
+        if (!visit) continue;
+        if (visit.keep || visit.status === "queued" || visit.status === "starting" || visit.status === "holding" || visit.status === "increasing" || visit.status === "reconnecting") {
+          stopVisit(id, "stopped", "Stopped");
+        }
+        visit.multi = false;
+        visit.pageTarget = null;
+      }
+    }
+    multiPages = parsed.map((page, index) => {
+      const old = previous.get(page.page);
+      if (old) return old;
+      return {
+        id: "p" + (index + 1),
+        chain: page.chain,
+        token: page.token,
+        page: page.page,
+        count: 0,
+        walletIds: [],
+        target: null,
+        armedFrom: null,
+        waited: false,
+        autoDetail: ""
+      };
+    });
+  }
+
+  function freeWallets() {
+    const store = readStore();
+    const busy = new Set(["queued", "starting", "holding", "increasing", "reconnecting", "loggingin"]);
+    const available = store.wallets.filter((wallet) => {
+      const visit = walletRuntime(wallet.id);
+      return !visit.keep && !busy.has(visit.status);
+    }).sort((a, b) => b.createdAt - a.createdAt);
+    const ready = available.filter((wallet) => sessionReady(walletRuntime(wallet.id)));
+    const rest = available.filter((wallet) => !sessionReady(walletRuntime(wallet.id)));
+    return ready.concat(rest);
+  }
+
+  function openMultiWallets(page, count, alreadyQueued) {
+    const room = Math.max(0, MAX_LIVE - liveCount() - (alreadyQueued || 0));
+    const chosen = freeWallets().slice(0, Math.min(count, room));
+    const pageTarget = { chain: page.chain, token: page.token, page: page.page };
+    const ids = [];
+    for (const wallet of chosen) {
+      const visit = walletRuntime(wallet.id);
+      visit.multi = true;
+      visit.pageTarget = pageTarget;
+      visit.status = "queued";
+      visit.detail = "Waiting to open this page";
+      visit.url = page.page;
+      visit.keep = false;
+      page.walletIds.push(wallet.id);
+      ids.push(wallet.id);
+    }
+    page.count = page.walletIds.length;
+    return ids;
+  }
+
+  function closeMultiWallets(page, count) {
+    const openIds = page.walletIds.filter((id) => {
+      const visit = runtime.get(id);
+      return visit && visit.keep && (visit.status === "increasing" || visit.status === "flat" || visit.status === "holding");
+    });
+    const ids = shuffle(openIds).slice(0, count);
+    for (const id of ids) {
+      stopOne(id);
+      page.walletIds = page.walletIds.filter((item) => item !== id);
+    }
+    page.count = page.walletIds.filter((id) => {
+      const visit = runtime.get(id);
+      return visit && visit.keep;
+    }).length;
+    return ids.length;
+  }
+
+  async function multiAutoTick() {
+    if (!multiAuto.on) return;
+    try {
+      if (batchRunning || loginRunning || urlMoving) {
+        multiAuto.detail = urlMoving ? "Waiting while pages open the updated url." : "Waiting for pages that are already opening.";
+        return;
+      }
+      if (!multiPages.length) {
+        multiAuto.detail = "Add at least one token url";
+        return;
+      }
+      const opening = [];
+      const notes = [];
+      for (const page of multiPages) {
+        const sample = await readPage({ chain: page.chain, token: page.token, page: page.page });
+        if (!multiAuto.on) return;
+        const visiting = sample && sample.visiting;
+        if (typeof visiting !== "number") {
+          page.autoDetail = "Viewer count is not available yet.";
+          notes.push(page.autoDetail);
+          continue;
+        }
+        if (page.armedFrom != null && visiting === page.armedFrom && !page.waited) {
+          page.waited = true;
+          page.autoDetail = "Viewers are still " + visiting + ". Waiting one more interval.";
+          notes.push(page.autoDetail);
+          continue;
+        }
+        page.waited = false;
+        const goal = multiAuto.min + Math.floor(Math.random() * (multiAuto.max - multiAuto.min + 1));
+        page.target = goal;
+        let move = goal - visiting;
+        const span = Math.max(0, multiAuto.max - multiAuto.min);
+        const cap = Math.min(12, Math.max(1, span === 0 ? 12 : Math.round(span * 0.35)));
+        if (move > cap) move = cap;
+        if (move < -cap) move = -cap;
+        if (move > 0) {
+          const ids = openMultiWallets(page, move, opening.length);
+          if (!ids.length) {
+            page.autoDetail = "Viewers " + visiting + ". Target " + goal + ". No free wallet can open this page.";
+          } else {
+            opening.push(...ids);
+            page.armedFrom = visiting;
+            page.autoDetail = "Viewers " + visiting + ". Target " + goal + ". Opening " + ids.length + " pages.";
+          }
+        } else if (move < 0) {
+          const closed = closeMultiWallets(page, -move);
+          if (!closed) {
+            page.autoDetail = "Viewers are " + visiting + ", above " + goal + ". No wallet pages are open to close.";
+          } else {
+            page.armedFrom = visiting;
+            page.autoDetail = "Viewers " + visiting + ". Target " + goal + ". Closed " + closed + " pages.";
+          }
+        } else {
+          page.armedFrom = null;
+          page.autoDetail = "Viewers " + visiting + ". Target " + goal + ".";
+        }
+        notes.push(page.autoDetail);
+      }
+      if (opening.length) {
+        pending = opening.slice();
+        listed = true;
+        emit();
+        runBatch(opening).catch(() => {});
+      }
+      multiAuto.detail = notes.filter(Boolean).join(" ");
+    } catch (error) {
+      multiAuto.detail = error.message || "Multi auto could not change viewers.";
+    } finally {
+      if (multiAuto.on) scheduleMultiAuto();
+    }
+  }
+
+  function setMultiAuto(body) {
+    const min = Math.round(Number(body.min));
+    const max = Math.round(Number(body.max));
+    const intervalSec = Math.round(Number(body.intervalSec));
+    if (!Number.isFinite(min) || min < 0 || min > MAX_LIVE) throw new Error("Minimum viewers must be from 0 to " + MAX_LIVE);
+    if (!Number.isFinite(max) || max < min || max > MAX_LIVE) throw new Error("Maximum viewers must be from the minimum up to " + MAX_LIVE);
+    if (!Number.isFinite(intervalSec) || intervalSec < 10 || intervalSec > 3600) throw new Error("Change interval must be from 10 to 3600 seconds");
+    const wasOn = multiAuto.on;
+    multiAuto.min = min;
+    multiAuto.max = max;
+    multiAuto.intervalSec = intervalSec;
+    if (!body.on) {
+      stopMultiAuto("Multi auto is off.");
+      emit();
+      return snapshot().multiAuto;
+    }
+    adoptMultiAutoPages(body.pages);
+    multiAuto.on = true;
+    multiAuto.detail = wasOn ? "Multi auto updated." : "Multi auto is on.";
+    emit();
+    if (!wasOn) multiAutoTick().catch(() => {});
+    else scheduleMultiAuto();
+    return snapshot().multiAuto;
+  }
+
   setInterval(() => {
-    if (auto.on) emit();
+    if (auto.on || multiAuto.on) emit();
   }, 1000);
 
   return {
@@ -1866,6 +2114,7 @@ function createDesk() {
       shutdownBrowser();
     },
     setAuto,
+    setMultiAuto,
     subscribe(listener) {
       listeners.add(listener);
       listener(snapshot());

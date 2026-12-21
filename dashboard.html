@@ -201,9 +201,17 @@
         <h2 id="multi-title">Multi Page Mode</h2>
         <button type="button" id="multi-close" class="ghost">Close</button>
       </div>
-      <p class="multi-note">Each row is one token page. Those pages open at the same time. Together they can use 300 wallets.</p>
+      <p class="multi-note">Each row is one token page. Those pages open at the same time. Together they can use 300 wallets. Auto keeps each page between Min and Max.</p>
       <div id="multi-rows"></div>
       <button type="button" id="multi-add" class="ghost">Add page</button>
+      <form id="multi-auto" class="tool auto multi-auto">
+        <button type="button" id="multi-auto-toggle" class="switch-btn" aria-pressed="false"><span class="knob" aria-hidden="true"></span><span id="multi-auto-label">Auto off</span></button>
+        <label>Min <input id="multi-auto-min" name="min" type="number" min="0" max="300" step="1" value="10" inputmode="numeric" required aria-label="Minimum viewers for each page"></label>
+        <label>Max <input id="multi-auto-max" name="max" type="number" min="0" max="300" step="1" value="30" inputmode="numeric" required aria-label="Maximum viewers for each page"></label>
+        <label>Every <input id="multi-auto-interval" name="interval" type="number" min="10" max="3600" step="1" value="30" inputmode="numeric" required aria-label="Change interval in seconds"> s</label>
+        <button type="submit" id="multi-auto-apply" class="ghost">Apply changes</button>
+        <span id="multi-auto-readout">Off</span>
+      </form>
       <div class="multi-actions">
         <button type="button" id="multi-start" class="primary">Start pages</button>
         <button type="button" id="multi-stop" class="danger">Stop pages</button>
