@@ -180,6 +180,24 @@ main {
   min-height: 14px;
 }
 #history-chart { display: block; width: 100%; height: 200px; }
+[hidden] { display: none !important; }
+.replay { margin-top: 4px; }
+.replay-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 4px;
+}
+.replay-label { color: var(--muted); font-size: 12px; min-width: 52px; }
+.replay-clock { color: var(--muted); font-size: 12px; }
+#replay-session {
+  height: 28px;
+  max-width: min(360px, 100%);
+  padding: 0 8px;
+  font-size: 12px;
+}
+#replay-scrub { width: 100%; margin: 6px 0 2px; accent-color: var(--cyan); }
 
 .stat-grid {
   display: grid;

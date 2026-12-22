@@ -4,6 +4,7 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const { createDesk } = require("./engine");
+const history = require("./history");
 
 const PORT = Number(process.env.PORT) || 8787;
 const desk = createDesk();
@@ -58,6 +59,15 @@ const server = http.createServer(async (req, res) => {
   try {
     if (req.method === "GET" && url.pathname === "/api/state") {
       return send(res, 200, JSON.stringify(desk.snapshot()));
+    }
+    if (req.method === "GET" && url.pathname === "/api/history") {
+      const id = url.searchParams.get("id");
+      if (id) {
+        const session = history.getSession(id);
+        if (!session) return send(res, 404, JSON.stringify({ error: "That session is not saved." }));
+        return send(res, 200, JSON.stringify(session));
+      }
+      return send(res, 200, JSON.stringify({ sessions: history.listSessions() }));
     }
     if (req.method === "GET" && url.pathname === "/api/events") {
       res.writeHead(200, {

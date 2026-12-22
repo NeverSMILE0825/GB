@@ -200,6 +200,7 @@ function render(snap) {
     sessionPeak = null;
     countedPage = page;
     history = page ? loadHistory(page) : [];
+    if (replay) stopReplay(false);
   }
   const viewers = page ? (snap.viewers || {}) : {};
   const ours = page ? (snap.ours || {}) : {};
@@ -208,18 +209,22 @@ function render(snap) {
     sessionPeak = seen.length ? Math.max(...seen) : null;
     rememberHistory(viewers.visiting, ours.increase);
   }
-  drawHistory();
-  const ram = snap.ram || {};
-  $("stat-viewers").textContent = !page || viewers.visiting == null ? "–" : String(viewers.visiting);
-  $("stat-ours").textContent = !page || ours.increase == null ? "–" : "+" + ours.increase;
-  $("stat-max").textContent = !page || sessionPeak == null ? "–" : String(sessionPeak);
-  $("stat-lurkers").textContent = !page || viewers.lurkers == null ? "–" : String(viewers.lurkers);
-  $("stat-traders").textContent = !page || viewers.traders == null ? "–" : String(viewers.traders);
-  $("stat-hidden").textContent = !page || viewers.hidden == null ? "–" : String(viewers.hidden);
   const settle = snap.settle || {};
-  $("stat-viewers-sub").textContent = !page
-    ? "Waiting for a url"
-    : (settle.on ? "GMGN is still updating the viewer count." : (viewers.error || ""));
+  if (replay) {
+    paintReplay();
+  } else {
+    drawHistory();
+    $("stat-viewers").textContent = !page || viewers.visiting == null ? "–" : String(viewers.visiting);
+    $("stat-ours").textContent = !page || ours.increase == null ? "–" : "+" + ours.increase;
+    $("stat-max").textContent = !page || sessionPeak == null ? "–" : String(sessionPeak);
+    $("stat-lurkers").textContent = !page || viewers.lurkers == null ? "–" : String(viewers.lurkers);
+    $("stat-traders").textContent = !page || viewers.traders == null ? "–" : String(viewers.traders);
+    $("stat-hidden").textContent = !page || viewers.hidden == null ? "–" : String(viewers.hidden);
+    $("stat-viewers-sub").textContent = !page
+      ? "Waiting for a url"
+      : (settle.on ? "GMGN is still updating the viewer count." : (viewers.error || ""));
+  }
+  const ram = snap.ram || {};
   $("stat-cpu").textContent = ram.cpuPct == null ? "–" : ram.cpuPct + "%";
   $("stat-sysram").textContent = ram.ramPct == null ? "–" : ram.ramPct + "%";
   $("stat-ram").textContent = mem(ram.totalMb);
@@ -275,7 +280,7 @@ function render(snap) {
   }
 
   paintMulti(snap);
-  document.querySelectorAll(".chip").forEach((chip) => {
+  document.querySelectorAll("[data-filter]").forEach((chip) => {
     const filter = chip.getAttribute("data-filter");
     if (!chip.dataset.label) chip.dataset.label = chip.textContent.trim();
     const count = snap.wallets.filter((wallet) => matches(filter, wallet)).length;
@@ -434,7 +439,7 @@ $("log-out").addEventListener("click", async () => {
     clearHistory();
     drawHistory();
     state.filter = "live";
-    document.querySelectorAll(".chip").forEach((chip) => {
+    document.querySelectorAll("[data-filter]").forEach((chip) => {
       chip.classList.toggle("on", chip.getAttribute("data-filter") === "live");
     });
     $("status-line").textContent = "Logged out. The wallet table is clear.";
@@ -456,7 +461,7 @@ $("stop-all").addEventListener("click", async () => {
     drawHistory();
     state.filter = "all";
     state.page = 1;
-    document.querySelectorAll(".chip").forEach((chip) => {
+    document.querySelectorAll("[data-filter]").forEach((chip) => {
       chip.classList.toggle("on", chip.getAttribute("data-filter") === "all");
     });
     $("status-line").textContent = "Stopped. The dashboard is back to the start.";
@@ -479,9 +484,9 @@ $("rows").addEventListener("click", async (event) => {
   }
 });
 
-document.querySelectorAll(".chip").forEach((chip) => {
+document.querySelectorAll("[data-filter]").forEach((chip) => {
   chip.addEventListener("click", () => {
-    document.querySelectorAll(".chip").forEach((item) => item.classList.remove("on"));
+    document.querySelectorAll("[data-filter]").forEach((item) => item.classList.remove("on"));
     chip.classList.add("on");
     state.filter = chip.getAttribute("data-filter");
     state.page = 1;
@@ -534,7 +539,7 @@ function linePath(coords) {
   return coords.map((pair, index) => (index ? "L" : "M") + pair[0].toFixed(1) + " " + pair[1].toFixed(1)).join(" ");
 }
 
-function drawHistory() {
+function drawChart(points, minT, nowMs, span, peak, nowLabel) {
   const svg = $("history-chart");
   const size = chartSize();
   const width = size.width;
@@ -547,17 +552,11 @@ function drawHistory() {
   const bottom = 28;
   const plotW = width - left - right;
   const plotH = height - top - bottom;
-  if (!history.length) {
-    svg.innerHTML = '<text class="chart-label" x="' + (width / 2) + '" y="' + (height / 2) + '" text-anchor="middle">Set a token url to draw viewer history.</text>';
+  if (!points.length) {
+    svg.innerHTML = '<text class="chart-label" x="' + (width / 2) + '" y="' + (height / 2) + '" text-anchor="middle">No samples in this part of the session.</text>';
     return;
   }
-  const nowMs = Date.now();
-  const firstT = history[0].t;
-  const span = Math.min(HISTORY_WINDOW, Math.max(2 * 60 * 1000, nowMs - firstT));
-  const minT = nowMs - span;
-  const visible = history.filter((point) => point.t >= minT);
-  const points = visible.length ? visible : history.slice(-1);
-  const peakValue = Math.max(4, sessionPeak || 0, ...points.map((point) => point.v), ...points.map((point) => point.ours || 0));
+  const peakValue = Math.max(4, peak || 0, ...points.map((point) => point.v), ...points.map((point) => point.ours || 0));
   const maxV = Math.max(4, Math.ceil(peakValue * 1.15));
   const x = (t) => left + ((Math.max(minT, Math.min(nowMs, t)) - minT) / span) * plotW;
   const y = (v) => top + (1 - v / maxV) * plotH;
@@ -571,7 +570,7 @@ function drawHistory() {
   const base = top + plotH;
   const area = line + " L" + coords[coords.length - 1][0].toFixed(1) + " " + base + " L" + coords[0][0].toFixed(1) + " " + base + " Z";
   const now = coords[coords.length - 1];
-  const labelW = 58;
+  const labelW = 72;
   const labelX = Math.max(left + 4, Math.min(width - right - labelW, now[0] - labelW - 6));
   const labelY = now[1] < top + 20 ? now[1] + 8 : now[1] - 20;
   const ticks = [0, Math.round(maxV / 2), maxV];
@@ -598,8 +597,37 @@ function drawHistory() {
     + '<circle cx="' + now[0].toFixed(1) + '" cy="' + now[1].toFixed(1) + '" r="3.4" fill="#e7f2fb"/>'
     + '<circle cx="' + oursCoords[oursCoords.length - 1][0].toFixed(1) + '" cy="' + oursCoords[oursCoords.length - 1][1].toFixed(1) + '" r="3.2" fill="#3ee08f"/>'
     + '<rect x="' + labelX.toFixed(1) + '" y="' + labelY.toFixed(1) + '" width="' + labelW + '" height="16" rx="8" fill="#10283a" stroke="#2ce6d6"/>'
-    + '<text class="chart-now" x="' + (labelX + labelW / 2).toFixed(1) + '" y="' + (labelY + 12).toFixed(1) + '" text-anchor="middle">Now ' + last.v + "</text>"
+    + '<text class="chart-now" x="' + (labelX + labelW / 2).toFixed(1) + '" y="' + (labelY + 12).toFixed(1) + '" text-anchor="middle">' + nowLabel + " " + last.v + "</text>"
     + timeLabels;
+}
+
+function drawHistory() {
+  const svg = $("history-chart");
+  if (replay) {
+    const end = replay.at;
+    const minT = end - replay.intervalMs;
+    const points = replay.points.filter((point) => point.t >= minT && point.t <= end);
+    const shown = points.length ? points : replay.points.filter((point) => point.t <= end).slice(-1);
+    let peak = 0;
+    for (const point of replay.points) {
+      if (point.t <= end && point.v > peak) peak = point.v;
+    }
+    drawChart(shown, minT, end, replay.intervalMs, peak, clockLabel(end));
+    return;
+  }
+  if (!history.length) {
+    const size = chartSize();
+    svg.setAttribute("viewBox", "0 0 " + size.width + " " + size.height);
+    svg.innerHTML = '<text class="chart-label" x="' + (size.width / 2) + '" y="' + (size.height / 2) + '" text-anchor="middle">Set a token url to draw viewer history.</text>';
+    return;
+  }
+  const nowMs = Date.now();
+  const firstT = history[0].t;
+  const span = Math.min(HISTORY_WINDOW, Math.max(2 * 60 * 1000, nowMs - firstT));
+  const minT = nowMs - span;
+  const visible = history.filter((point) => point.t >= minT);
+  const points = visible.length ? visible : history.slice(-1);
+  drawChart(points, minT, nowMs, span, sessionPeak, "Now");
 }
 
 window.addEventListener("resize", () => drawHistory());
@@ -607,6 +635,7 @@ if (window.ResizeObserver) {
   new ResizeObserver(() => drawHistory()).observe($("history-chart"));
 }
 setInterval(() => {
+  if (replay) return;
   const snap = state.snap;
   const page = snap && snap.target && snap.target.page;
   const visiting = snap && snap.viewers && snap.viewers.visiting;
@@ -615,6 +644,171 @@ setInterval(() => {
   rememberHistory(visiting, ours);
   drawHistory();
 }, SAMPLE_MS);
+
+let replay = null;
+let replayTimer = null;
+let replayTickAt = 0;
+
+function clockLabel(ms) {
+  const stamp = new Date(ms);
+  return String(stamp.getHours()).padStart(2, "0") + ":" + String(stamp.getMinutes()).padStart(2, "0") + ":" + String(stamp.getSeconds()).padStart(2, "0");
+}
+
+function sessionLabel(session) {
+  const token = session.token || "";
+  const short = token.length > 12 ? token.slice(0, 6) + "…" + token.slice(-4) : token;
+  const start = new Date(session.startedAt);
+  const stamp = String(start.getHours()).padStart(2, "0") + ":" + String(start.getMinutes()).padStart(2, "0");
+  const mins = Math.max(1, Math.round(((session.endedAt || Date.now()) - session.startedAt) / 60000));
+  return String(session.chain || "").toUpperCase() + " " + short + " · " + stamp + " · " + mins + "m · peak " + session.peak + (session.live ? " · live" : "");
+}
+
+function pointAt(at) {
+  if (!replay || !replay.points.length) return null;
+  let found = replay.points[0];
+  for (const point of replay.points) {
+    if (point.t > at) break;
+    found = point;
+  }
+  return found;
+}
+
+function showReplayControls(on) {
+  $("replay-session").hidden = !on;
+  $("replay-play").hidden = !on;
+  $("replay-live").hidden = !on;
+  $("replay-speeds").hidden = !on;
+  $("replay-intervals").hidden = !on;
+  $("replay-scrub").hidden = !on;
+  $("replay-open").hidden = on;
+}
+
+function paintReplay() {
+  if (!replay) return;
+  const point = pointAt(replay.at);
+  let peak = null;
+  for (const item of replay.points) {
+    if (item.t > replay.at) break;
+    if (typeof item.v === "number") peak = peak == null ? item.v : Math.max(peak, item.v);
+  }
+  $("stat-viewers").textContent = point ? String(point.v) : "–";
+  $("stat-ours").textContent = point ? "+" + point.ours : "–";
+  $("stat-max").textContent = peak == null ? "–" : String(peak);
+  $("stat-lurkers").textContent = !point || point.lurkers == null ? "–" : String(point.lurkers);
+  $("stat-traders").textContent = !point || point.traders == null ? "–" : String(point.traders);
+  $("stat-hidden").textContent = !point || point.hidden == null ? "–" : String(point.hidden);
+  const traders = !point || point.traders == null ? "–" : String(point.traders);
+  const lurkers = !point || point.lurkers == null ? "–" : String(point.lurkers);
+  $("stat-viewers-sub").textContent = "Replay " + clockLabel(replay.at) + " · " + replay.speed + "× · traders " + traders + " · lurkers " + lurkers;
+  $("replay-clock").textContent = clockLabel(replay.at) + " / " + clockLabel(replay.end);
+  $("replay-play").textContent = replay.playing ? "Pause" : (replay.at >= replay.end ? "Replay" : "Play");
+  const span = Math.max(1, replay.end - replay.start);
+  $("replay-scrub").value = String(Math.round(((replay.at - replay.start) / span) * 1000));
+  drawHistory();
+}
+
+function stopReplay(redraw) {
+  replay = null;
+  if (replayTimer) clearInterval(replayTimer);
+  replayTimer = null;
+  showReplayControls(false);
+  $("replay-clock").textContent = "";
+  if (redraw && state.snap) render(state.snap);
+}
+
+function startReplayTimer() {
+  if (replayTimer) clearInterval(replayTimer);
+  replayTickAt = Date.now();
+  replayTimer = setInterval(() => {
+    if (!replay || !replay.playing) return;
+    const now = Date.now();
+    replay.at += (now - replayTickAt) * replay.speed;
+    replayTickAt = now;
+    if (replay.at >= replay.end) {
+      replay.at = replay.end;
+      replay.playing = false;
+    }
+    paintReplay();
+  }, 100);
+}
+
+async function loadReplaySession(id) {
+  const session = await fetch("/api/history?id=" + encodeURIComponent(id)).then(async (res) => {
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Could not load that session.");
+    return data;
+  });
+  const points = (session.points || []).filter((point) => point && typeof point.t === "number" && typeof point.v === "number");
+  if (!points.length) throw new Error("That session has no samples.");
+  replay = {
+    id: session.id,
+    points,
+    start: points[0].t,
+    end: points[points.length - 1].t,
+    at: points[0].t,
+    speed: replay && replay.speed ? replay.speed : 1,
+    intervalMs: replay && replay.intervalMs ? replay.intervalMs : 15 * 60 * 1000,
+    playing: false
+  };
+  showReplayControls(true);
+  startReplayTimer();
+  paintReplay();
+}
+
+async function openReplay() {
+  const data = await fetch("/api/history").then(async (res) => {
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || "Could not load saved sessions.");
+    return body;
+  });
+  const sessions = data.sessions || [];
+  if (!sessions.length) {
+    notify("No saved session yet. Watch a token, then replay it.", false);
+    return;
+  }
+  const select = $("replay-session");
+  select.innerHTML = sessions.map((session) => '<option value="' + esc(session.id) + '">' + esc(sessionLabel(session)) + "</option>").join("");
+  $("replay-speeds").querySelectorAll("[data-speed]").forEach((chip) => chip.classList.toggle("on", chip.getAttribute("data-speed") === "1"));
+  $("replay-intervals").querySelectorAll("[data-interval]").forEach((chip) => chip.classList.toggle("on", chip.getAttribute("data-interval") === "900000"));
+  await loadReplaySession(sessions[0].id);
+}
+
+$("replay-open").addEventListener("click", () => {
+  openReplay().catch((error) => notify(error.message || "Could not start replay.", false));
+});
+$("replay-live").addEventListener("click", () => stopReplay(true));
+$("replay-play").addEventListener("click", () => {
+  if (!replay) return;
+  if (replay.at >= replay.end) replay.at = replay.start;
+  replay.playing = !replay.playing;
+  replayTickAt = Date.now();
+  paintReplay();
+});
+$("replay-session").addEventListener("change", () => {
+  loadReplaySession($("replay-session").value).catch((error) => notify(error.message || "Could not load that session.", false));
+});
+$("replay-scrub").addEventListener("input", () => {
+  if (!replay) return;
+  const span = Math.max(1, replay.end - replay.start);
+  replay.at = replay.start + (Number($("replay-scrub").value) / 1000) * span;
+  replayTickAt = Date.now();
+  paintReplay();
+});
+$("replay-speeds").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-speed]");
+  if (!button || !replay) return;
+  replay.speed = Number(button.getAttribute("data-speed")) || 1;
+  replayTickAt = Date.now();
+  $("replay-speeds").querySelectorAll("[data-speed]").forEach((chip) => chip.classList.toggle("on", chip === button));
+  paintReplay();
+});
+$("replay-intervals").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-interval]");
+  if (!button || !replay) return;
+  replay.intervalMs = Number(button.getAttribute("data-interval")) || 15 * 60 * 1000;
+  $("replay-intervals").querySelectorAll("[data-interval]").forEach((chip) => chip.classList.toggle("on", chip === button));
+  paintReplay();
+});
 
 $("sample-history").addEventListener("click", () => {
   const snap = state.snap;

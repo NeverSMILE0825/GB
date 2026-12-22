@@ -23,6 +23,7 @@ const {
   setHeadless,
   lastTrimAt
 } = require("./browser-manager");
+const history = require("./history");
 
 const ROOT = __dirname;
 const DATA_DIR = path.join(ROOT, "data");
@@ -758,6 +759,7 @@ function createDesk() {
 
   function adoptTarget(next) {
     const same = !!(next && target && target.page === next.page);
+    if (!same) history.closeSession();
     target = next;
     if (!same) clearViewers();
     return same;
@@ -793,6 +795,7 @@ function createDesk() {
       if (target && target.page === page) {
         viewers = next;
         maxViewers = max;
+        history.record(target, next, ourViewers());
       }
       return next;
     }).catch((error) => {
@@ -1616,6 +1619,7 @@ function createDesk() {
     urlMoving = false;
     pending = [];
     target = null;
+    history.closeSession();
     multiPages = [];
     pageStats.clear();
     progress = { kind: "", done: 0, asked: 0 };
@@ -1690,6 +1694,7 @@ function createDesk() {
     batchRunning = false;
     pending = [];
     target = null;
+    history.closeSession();
     clearViewers();
     for (const visit of runtime.values()) {
       visit.loginWant = false;

@@ -43,6 +43,32 @@
           <button type="button" id="sample-history" class="ghost tiny">Sample history</button>
         </div>
         <svg id="history-chart" viewBox="0 0 640 200" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Viewer count over time for the current token"></svg>
+        <div class="replay">
+          <div class="replay-row">
+            <button type="button" id="replay-open" class="ghost tiny">Replay</button>
+            <select id="replay-session" aria-label="Saved session" hidden></select>
+            <button type="button" id="replay-play" class="ghost tiny" hidden>Play</button>
+            <button type="button" id="replay-live" class="ghost tiny" hidden>Live</button>
+            <span id="replay-clock" class="replay-clock"></span>
+          </div>
+          <div class="replay-row" id="replay-speeds" hidden>
+            <span class="replay-label">Speed</span>
+            <button type="button" class="chip on" data-speed="1">1×</button>
+            <button type="button" class="chip" data-speed="2">2×</button>
+            <button type="button" class="chip" data-speed="5">5×</button>
+            <button type="button" class="chip" data-speed="10">10×</button>
+            <button type="button" class="chip" data-speed="60">60×</button>
+          </div>
+          <div class="replay-row" id="replay-intervals" hidden>
+            <span class="replay-label">Interval</span>
+            <button type="button" class="chip" data-interval="60000">1m</button>
+            <button type="button" class="chip" data-interval="300000">5m</button>
+            <button type="button" class="chip on" data-interval="900000">15m</button>
+            <button type="button" class="chip" data-interval="1800000">30m</button>
+            <button type="button" class="chip" data-interval="3600000">1h</button>
+          </div>
+          <input type="range" id="replay-scrub" min="0" max="1000" value="0" hidden aria-label="Replay position">
+        </div>
       </article>
 
       <div class="stat-grid">
