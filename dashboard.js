@@ -259,7 +259,7 @@ function render(snap) {
   toggle.setAttribute("aria-pressed", autoOn ? "true" : "false");
   $("auto-label").textContent = autoOn ? "Auto on" : "Auto off";
   $("auto-readout").textContent = autoOn
-    ? (auto.target == null ? "Choosing a target" : "Target " + auto.target) + " · next " + (auto.nextSec || 0) + "s"
+    ? (auto.aim === "floor" ? "Floor " + auto.target : auto.aim === "ceiling" ? "Ceiling " + auto.target : "Holding " + auto.min + "–" + auto.max) + " · next " + (auto.nextSec || 0) + "s"
     : "Off";
   if (auto.on && auto.detail) bits.push(auto.detail);
   if (settle.on) bits.push("GMGN is still updating the viewer count.");

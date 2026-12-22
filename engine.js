@@ -482,6 +482,9 @@ function createDesk() {
     target: null,
     nextAt: 0,
     detail: "Auto mode is off.",
+    aim: "hold",
+    hurry: false,
+    shortSince: 0,
     armedFrom: null,
     armedAt: 0,
     waited: false
@@ -493,7 +496,8 @@ function createDesk() {
     max: 30,
     intervalSec: 30,
     nextAt: 0,
-    detail: "Multi auto is off."
+    detail: "Multi auto is off.",
+    hurry: false
   };
   const statCookies = path.join(os.tmpdir(), "gmgn-dash-stat.cookies");
 
@@ -656,6 +660,7 @@ function createDesk() {
         max: auto.max,
         intervalSec: auto.intervalSec,
         target: auto.target,
+        aim: auto.aim || "hold",
         nextSec: auto.nextAt ? Math.max(0, Math.ceil((auto.nextAt - Date.now()) / 1000)) : 0,
         detail: auto.detail
       },
@@ -1597,6 +1602,9 @@ function createDesk() {
     auto.target = null;
     auto.nextAt = 0;
     auto.detail = "Auto mode is off.";
+    auto.aim = "hold";
+    auto.hurry = false;
+    auto.shortSince = 0;
     auto.armedFrom = null;
     auto.waited = false;
     if (autoTimer) clearTimeout(autoTimer);
@@ -1669,6 +1677,9 @@ function createDesk() {
     auto.target = null;
     auto.nextAt = 0;
     auto.detail = "Auto mode is off.";
+    auto.aim = "hold";
+    auto.hurry = false;
+    auto.shortSince = 0;
     auto.armedFrom = null;
     auto.waited = false;
     if (autoTimer) clearTimeout(autoTimer);
@@ -1958,38 +1969,126 @@ function createDesk() {
     emit();
   }
 
+  async function socketState(visit) {
+    if (!visit || !visit.cdp) return { href: "", state: -1 };
+    try {
+      const value = await pageValue(visit.cdp, "(()=>{try{const live=window.__dashSock&&window.__dashReq&&window.__dashSock(window.__dashReq);const ws=live&&live.webSocket;return {href:location.href,state:ws?ws.readyState:-1};}catch(e){return {href:location.href,state:-1};}})()");
+      return value || { href: "", state: -1 };
+    } catch (error) {
+      return { href: "", state: -1 };
+    }
+  }
+
+  async function restoreVisit(id, mode) {
+    const visit = runtime.get(id);
+    if (!visit || !visit.keep || visit.repairing) return false;
+    visit.repairing = true;
+    const epoch = resetEpoch;
+    try {
+      const probe = mode === "reopen" ? { href: "", state: -1 } : await socketState(visit);
+      if (epoch !== resetEpoch || !visit.keep) return false;
+      const onPage = /\/token\//.test(probe.href || "");
+      if (onPage && probe.state === 1 && mode !== "resub" && mode !== "reopen") {
+        visit.reopens = 0;
+        return true;
+      }
+      if (mode !== "reopen" && onPage && visit.cdp && visit.tokens && visit.tokens.access) {
+        try {
+          if (!sessionReady(visit)) {
+            const key = keyFor(id);
+            const referer = (pageOf(visit) && pageOf(visit).page) || "https://gmgn.ai/";
+            if (visit.tokens.refresh) visit.tokens = await refreshAccess(visit.params, visit.cookieFile, visit.tokens.refresh, referer);
+            else visit.tokens = await loginPhantom(key, visit.params, visit.cookieFile, referer);
+          }
+          const key = keyFor(id);
+          await attachLogin(visit.cdp, { access: visit.tokens.access, address: key.address, slot: id }, pageOf(visit));
+          if (epoch !== resetEpoch || !visit.keep) return false;
+          visit.alive = true;
+          visit.reopens = 0;
+          visit.resubAt = Date.now();
+          visit.detail = "Viewer connection restored.";
+          emit();
+          return true;
+        } catch (error) { /* the page has to open again */ }
+      }
+      if ((visit.reopens || 0) >= 3) {
+        stopVisit(id, "error", "The viewer connection could not be restored.");
+        return false;
+      }
+      visit.reopens = (visit.reopens || 0) + 1;
+      visit.resubAt = Date.now();
+      visit.detail = "The viewer connection stopped. Opening the page again.";
+      visit.alive = false;
+      emit();
+      const contextId = visit.contextId;
+      visit.cdp = null;
+      visit.contextId = "";
+      visit.targetId = "";
+      closeContext(contextId);
+      visit.keep = true;
+      await openCountedPage(id, true);
+      return !!(runtime.get(id) && runtime.get(id).keep);
+    } finally {
+      const current = runtime.get(id);
+      if (current) current.repairing = false;
+    }
+  }
+
+  async function repairFloor(ids) {
+    const rows = await pool(ids, 4, async (id) => {
+      const visit = runtime.get(id);
+      if (!visit || !visit.keep || visit.repairing) return null;
+      const probe = await socketState(visit);
+      return { id, visit, probe };
+    });
+    const dead = [];
+    const resub = [];
+    const reopen = [];
+    for (const row of rows) {
+      if (!row) continue;
+      const live = row.probe.state === 1 && /\/token\//.test(row.probe.href || "");
+      if (!live) {
+        dead.push(row.id);
+        continue;
+      }
+      const quiet = row.visit.counted === 0 || row.visit.status === "flat";
+      if (!quiet) continue;
+      if (!row.visit.resubAt) resub.push(row.id);
+      else if (Date.now() - row.visit.resubAt >= 45000) reopen.push(row.id);
+    }
+    let restored = 0;
+    await pool(dead.slice(0, 8), 2, async (id) => {
+      if (await restoreVisit(id)) restored += 1;
+    });
+    await pool(resub.slice(0, 8), 2, async (id) => {
+      if (await restoreVisit(id, "resub")) restored += 1;
+    });
+    await pool(reopen.slice(0, 4), 2, async (id) => {
+      if (await restoreVisit(id, "reopen")) restored += 1;
+    });
+    return restored;
+  }
+
   async function checkVisits() {
     if (healthBusy || batchRunning || urlMoving) return;
     healthBusy = true;
     const epoch = resetEpoch;
     try {
+      const mainShort = auto.on && typeof viewers.visiting === "number" && viewers.visiting < auto.min;
+      const multiShort = multiAuto.on && multiPages.some((page) => typeof page.lastVisiting === "number" && page.lastVisiting < multiAuto.min);
+      const urgent = mainShort || multiShort;
+      const ids = [];
       for (const [id, visit] of runtime) {
-        if (epoch !== resetEpoch) return;
-        if (!visit.keep || !visit.alive || !visit.cdp) continue;
-        let lost = false;
-        try {
-          const value = await pageValue(visit.cdp, "({href:location.href,beat:!!window.__dashBeat})");
-          lost = !value || !/\/token\//.test(value.href || "") || !value.beat;
-        } catch (error) {
-          lost = true;
-        }
-        if (!lost || !visit.keep || epoch !== resetEpoch) continue;
-        if ((visit.reopens || 0) >= 1) {
-          stopVisit(id, "error", "The token page closed and did not stay open.");
-          continue;
-        }
-        visit.reopens = (visit.reopens || 0) + 1;
-        visit.detail = "The token page closed. Opening it again.";
-        visit.alive = false;
-        emit();
-        const contextId = visit.contextId;
-        visit.cdp = null;
-        visit.contextId = "";
-        visit.targetId = "";
-        closeContext(contextId);
-        visit.keep = true;
-        await openCountedPage(id, true);
+        if (!visit.keep || !visit.alive) continue;
+        if (!urgent && visit.checkedAt && Date.now() - visit.checkedAt < 20000) continue;
+        ids.push(id);
       }
+      await pool(ids.slice(0, urgent ? ids.length : 4), 2, async (id) => {
+        if (epoch !== resetEpoch) return;
+        const visit = runtime.get(id);
+        if (visit) visit.checkedAt = Date.now();
+        await restoreVisit(id);
+      });
     } finally {
       healthBusy = false;
     }
@@ -2036,11 +2135,12 @@ function createDesk() {
     if (autoTimer) clearTimeout(autoTimer);
     autoTimer = null;
     if (!auto.on) return;
-    auto.nextAt = Date.now() + auto.intervalSec * 1000;
+    const waitSec = auto.hurry ? Math.min(10, auto.intervalSec) : auto.intervalSec;
+    auto.nextAt = Date.now() + waitSec * 1000;
     autoTimer = setTimeout(() => {
       autoTimer = null;
       autoTick().catch(() => {});
-    }, auto.intervalSec * 1000);
+    }, waitSec * 1000);
     emit();
   }
 
@@ -2049,6 +2149,7 @@ function createDesk() {
     try {
       if (batchRunning || loginRunning || urlMoving) {
         auto.detail = urlMoving ? "Waiting while pages open the updated url." : "Waiting for pages that are already opening.";
+        auto.hurry = false;
         return;
       }
       const sample = await readViewers();
@@ -2056,46 +2157,74 @@ function createDesk() {
       const visiting = sample && sample.visiting;
       if (typeof visiting !== "number") {
         auto.detail = "Viewer count is not available yet.";
+        auto.hurry = false;
         return;
       }
-      if (settle.on) {
-        auto.detail = "GMGN is still updating the viewer count.";
-        return;
-      }
-      if (auto.armedFrom != null && visiting === auto.armedFrom && !auto.waited) {
-        auto.waited = true;
-        auto.detail = "Viewers are still " + visiting + ". Open pages " + openVisitIds().length + ". Waiting one more interval for that change to show.";
-        return;
-      }
-      auto.waited = false;
-      const goal = auto.min + Math.floor(Math.random() * (auto.max - auto.min + 1));
-      auto.target = goal;
-      let move = goal - visiting;
-      const span = Math.max(0, auto.max - auto.min);
-      const cap = Math.min(12, Math.max(1, span === 0 ? 12 : Math.round(span * 0.35)));
-      if (move > cap) move = cap;
-      if (move < -cap) move = -cap;
-      if (move > 0) {
-        const page = target && target.page;
-        if (!page) throw new Error("Enter a token url first");
-        const result = startVisits(page, move);
-        auto.armedFrom = visiting;
-        auto.armedAt = Date.now();
-        auto.detail = "Viewers " + visiting + ". Open pages " + openVisitIds().length + ". Target " + goal + ". Opening " + result.queued + " pages.";
-      } else if (move < 0) {
-        const ids = shuffle(openVisitIds()).slice(0, -move);
-        if (!ids.length) {
-          auto.detail = "Viewers are " + visiting + ", above " + goal + ". No wallet pages are open to close.";
-        } else {
-          for (const id of ids) stopOne(id);
-          auto.armedFrom = visiting;
-          auto.armedAt = Date.now();
-          auto.detail = "Viewers " + visiting + ". Open pages " + openVisitIds().length + ". Target " + goal + ". Closed " + ids.length + " pages.";
+      const openIds = openVisitIds();
+      if (visiting < auto.min) {
+        settle = { on: false, from: null, until: 0 };
+        auto.hurry = true;
+        auto.aim = "floor";
+        auto.target = auto.min;
+        if (!auto.shortSince) auto.shortSince = Date.now();
+        const restored = await repairFloor(openIds);
+        let forced = 0;
+        if (Date.now() - auto.shortSince >= 90000) {
+          const oldest = openIds.filter((id) => {
+            const visit = runtime.get(id);
+            if (!visit || !visit.openedAt || Date.now() - visit.openedAt < 90000) return false;
+            return visit.counted === 0 || visit.status === "flat";
+          }).sort((a, b) => (runtime.get(a).openedAt || 0) - (runtime.get(b).openedAt || 0));
+          const retry = oldest.slice(0, Math.min(6, Math.max(1, auto.min - visiting)));
+          await pool(retry, 2, async (id) => {
+            if (await restoreVisit(id, "reopen")) forced += 1;
+          });
+          auto.shortSince = Date.now();
         }
-      } else {
-        auto.armedFrom = null;
-        auto.detail = "Viewers " + visiting + ". Open pages " + openVisitIds().length + ". Target " + goal + ".";
+        const have = openVisitIds().length;
+        const missing = Math.max(0, auto.min - Math.max(visiting, have));
+        if (missing > 0) {
+          const page = target && target.page;
+          if (!page) throw new Error("Enter a token url first");
+          try {
+            const result = startVisits(page, Math.min(missing, 24));
+            auto.detail = "Viewers " + visiting + " are below " + auto.min + ". Restored " + (restored + forced) + " connections and opening " + result.queued + " pages.";
+          } catch (error) {
+            auto.detail = "Viewers " + visiting + " are below " + auto.min + ". Restored " + (restored + forced) + " connections. " + (error.message || "");
+          }
+        } else {
+          auto.detail = "Viewers " + visiting + " are below " + auto.min + ". Restored " + (restored + forced) + " viewer connections. No pages were closed.";
+        }
+        return;
       }
+      if (visiting > auto.max) {
+        auto.hurry = false;
+        auto.shortSince = 0;
+        auto.aim = "ceiling";
+        auto.target = auto.max;
+        if (auto.armedFrom != null && visiting >= auto.armedFrom) {
+          auto.detail = "Viewers are still " + visiting + ". Waiting for GMGN to show the last close before closing more.";
+          return;
+        }
+        const excess = visiting - auto.max;
+        const safe = Math.max(0, visiting - auto.min);
+        const close = Math.min(4, excess, safe);
+        if (close < 1) {
+          auto.detail = "Viewers " + visiting + ". Holding above " + auto.min + ".";
+          return;
+        }
+        const ids = shuffle(openIds).slice(0, close);
+        for (const id of ids) stopOne(id);
+        auto.armedFrom = visiting;
+        auto.detail = "Viewers " + visiting + " are above " + auto.max + ". Closed " + ids.length + " pages, staying at or above " + auto.min + ".";
+        return;
+      }
+      auto.hurry = false;
+      auto.shortSince = 0;
+      auto.armedFrom = null;
+      auto.aim = "hold";
+      auto.target = null;
+      auto.detail = "Viewers " + visiting + ". Holding between " + auto.min + " and " + auto.max + ".";
     } catch (error) {
       auto.detail = error.message || "Auto mode could not change viewers.";
     } finally {
@@ -2123,6 +2252,9 @@ function createDesk() {
       autoTimer = null;
       auto.target = null;
       auto.nextAt = 0;
+      auto.aim = "hold";
+      auto.hurry = false;
+      auto.shortSince = 0;
       auto.armedFrom = null;
       auto.waited = false;
       auto.detail = "Auto mode is off.";
@@ -2138,6 +2270,7 @@ function createDesk() {
 
   function stopMultiAuto(detail) {
     multiAuto.on = false;
+    multiAuto.hurry = false;
     multiAuto.nextAt = 0;
     multiAuto.detail = detail || "Multi auto is off.";
     if (multiAutoTimer) clearTimeout(multiAutoTimer);
@@ -2154,11 +2287,12 @@ function createDesk() {
     if (multiAutoTimer) clearTimeout(multiAutoTimer);
     multiAutoTimer = null;
     if (!multiAuto.on) return;
-    multiAuto.nextAt = Date.now() + multiAuto.intervalSec * 1000;
+    const waitSec = multiAuto.hurry ? Math.min(10, multiAuto.intervalSec) : multiAuto.intervalSec;
+    multiAuto.nextAt = Date.now() + waitSec * 1000;
     multiAutoTimer = setTimeout(() => {
       multiAutoTimer = null;
       multiAutoTick().catch(() => {});
-    }, multiAuto.intervalSec * 1000);
+    }, waitSec * 1000);
     emit();
   }
 
@@ -2279,48 +2413,55 @@ function createDesk() {
           notes.push(page.autoDetail);
           continue;
         }
-        if (page.armedFrom != null && visiting === page.armedFrom && !page.waited) {
-          page.waited = true;
-          page.autoDetail = "Viewers are still " + visiting + ". Waiting one more interval.";
-          notes.push(page.autoDetail);
-          continue;
-        }
-        if (settle.on) {
-          page.autoDetail = "GMGN is still updating the viewer count.";
-          notes.push(page.autoDetail);
-          continue;
-        }
-        page.waited = false;
-        const goal = multiAuto.min + Math.floor(Math.random() * (multiAuto.max - multiAuto.min + 1));
-        page.target = goal;
-        let move = goal - visiting;
-        const span = Math.max(0, multiAuto.max - multiAuto.min);
-        const cap = Math.min(12, Math.max(1, span === 0 ? 12 : Math.round(span * 0.35)));
-        if (move > cap) move = cap;
-        if (move < -cap) move = -cap;
-        if (move > 0) {
-          const ids = openMultiWallets(page, move, opening.length);
-          if (!ids.length) {
-            page.autoDetail = "Viewers " + visiting + ". Target " + goal + ". No free wallet can open this page.";
-          } else {
+        page.lastVisiting = visiting;
+        if (visiting < multiAuto.min) {
+          settle = { on: false, from: null, until: 0 };
+          multiAuto.hurry = true;
+          page.target = multiAuto.min;
+          const openIds = page.walletIds.filter((id) => {
+            const visit = runtime.get(id);
+            return visit && visit.keep;
+          });
+          await repairFloor(openIds);
+          const have = page.walletIds.filter((id) => {
+            const visit = runtime.get(id);
+            return visit && visit.keep;
+          }).length;
+          const missing = Math.max(0, multiAuto.min - Math.max(visiting, have));
+          if (missing > 0) {
+            const ids = openMultiWallets(page, Math.min(missing, 24), opening.length);
             opening.push(...ids);
-            page.armedFrom = visiting;
-            page.autoDetail = "Viewers " + visiting + ". Target " + goal + ". Opening " + ids.length + " pages.";
-          }
-        } else if (move < 0) {
-          const closed = closeMultiWallets(page, -move);
-          if (!closed) {
-            page.autoDetail = "Viewers are " + visiting + ", above " + goal + ". No wallet pages are open to close.";
+            page.autoDetail = "Viewers " + visiting + " are below " + multiAuto.min + ". Opening " + ids.length + " pages.";
           } else {
-            page.armedFrom = visiting;
-            page.autoDetail = "Viewers " + visiting + ". Target " + goal + ". Closed " + closed + " pages.";
+            page.autoDetail = "Viewers " + visiting + " are below " + multiAuto.min + ". Keeping the open pages.";
           }
-        } else {
-          page.armedFrom = null;
-          page.autoDetail = "Viewers " + visiting + ". Target " + goal + ".";
+          notes.push(page.autoDetail);
+          continue;
         }
+        if (visiting > multiAuto.max) {
+          page.target = multiAuto.max;
+          if (page.armedFrom != null && visiting >= page.armedFrom) {
+            page.autoDetail = "Viewers are still " + visiting + ". Waiting for GMGN to show the last close.";
+            notes.push(page.autoDetail);
+            continue;
+          }
+          const excess = visiting - multiAuto.max;
+          const safe = Math.max(0, visiting - multiAuto.min);
+          const close = Math.min(4, excess, safe);
+          const closed = close > 0 ? closeMultiWallets(page, close) : 0;
+          if (closed) page.armedFrom = visiting;
+          page.autoDetail = closed
+            ? "Viewers " + visiting + " are above " + multiAuto.max + ". Closed " + closed + " pages."
+            : "Viewers " + visiting + ". Holding above " + multiAuto.min + ".";
+          notes.push(page.autoDetail);
+          continue;
+        }
+        page.armedFrom = null;
+        page.target = null;
+        page.autoDetail = "Viewers " + visiting + ". Holding between " + multiAuto.min + " and " + multiAuto.max + ".";
         notes.push(page.autoDetail);
       }
+      multiAuto.hurry = multiPages.some((page) => typeof page.lastVisiting === "number" && page.lastVisiting < multiAuto.min);
       if (opening.length) {
         pending = opening.slice();
         listed = true;
