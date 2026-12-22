@@ -2149,8 +2149,10 @@ function createDesk() {
     emit();
   }
 
+  let autoBusy = false;
   async function autoTick() {
-    if (!auto.on) return;
+    if (!auto.on || autoBusy) return;
+    autoBusy = true;
     try {
       if (batchRunning || loginRunning || urlMoving) {
         auto.detail = urlMoving ? "Waiting while pages open the updated url." : "Waiting for pages that are already opening.";
@@ -2226,13 +2228,59 @@ function createDesk() {
       }
       auto.hurry = false;
       auto.shortSince = 0;
-      auto.armedFrom = null;
-      auto.aim = "hold";
-      auto.target = null;
-      auto.detail = "Viewers " + visiting + ". Holding between " + auto.min + " and " + auto.max + ".";
+      const span = auto.max - auto.min;
+      const targetOk = typeof auto.target === "number" && auto.target >= auto.min && auto.target <= auto.max;
+      if (!targetOk || visiting === auto.target) {
+        let goal = auto.min + Math.floor(Math.random() * (span + 1));
+        if (span > 0 && goal === visiting) {
+          goal = auto.min + ((goal - auto.min + 1 + Math.floor(Math.random() * span)) % (span + 1));
+        }
+        auto.target = goal;
+      }
+      auto.aim = "target";
+      const move = auto.target - visiting;
+      if (move === 0) {
+        auto.armedFrom = null;
+        auto.detail = "Viewers " + visiting + ". Target " + auto.target + ".";
+        return;
+      }
+      if (auto.armedFrom != null && ((move > 0 && visiting <= auto.armedFrom) || (move < 0 && visiting >= auto.armedFrom))) {
+        auto.detail = "Viewers are still " + visiting + ". Waiting for GMGN to show the last change toward " + auto.target + ".";
+        return;
+      }
+      const cap = Math.min(12, Math.max(1, span === 0 ? 12 : Math.round(span * 0.4)));
+      if (move > 0) {
+        const page = target && target.page;
+        if (!page) throw new Error("Enter a token url first");
+        const room = Math.max(0, auto.max - visiting);
+        const open = Math.min(move, cap, room);
+        if (open < 1) {
+          auto.detail = "Viewers " + visiting + ". Target " + auto.target + ".";
+          return;
+        }
+        try {
+          const result = startVisits(page, open);
+          auto.armedFrom = visiting;
+          auto.detail = "Viewers " + visiting + ". Target " + auto.target + ". Opening " + result.queued + " pages.";
+        } catch (error) {
+          auto.detail = "Viewers " + visiting + ". Target " + auto.target + ". " + (error.message || "");
+        }
+        return;
+      }
+      const safe = Math.max(0, visiting - auto.min);
+      const close = Math.min(-move, cap, safe);
+      if (close < 1) {
+        auto.detail = "Viewers " + visiting + ". Target " + auto.target + ". Holding at or above " + auto.min + ".";
+        return;
+      }
+      const ids = shuffle(openIds).slice(0, close);
+      for (const id of ids) stopOne(id);
+      auto.armedFrom = visiting;
+      auto.detail = "Viewers " + visiting + ". Target " + auto.target + ". Closed " + ids.length + " pages, staying at or above " + auto.min + ".";
     } catch (error) {
       auto.detail = error.message || "Auto mode could not change viewers.";
     } finally {
+      autoBusy = false;
       if (auto.on) scheduleAuto();
     }
   }
@@ -2267,9 +2315,11 @@ function createDesk() {
       return snapshot().auto;
     }
     auto.detail = wasOn ? "Auto mode updated." : "Auto mode is on.";
+    if (typeof auto.target === "number" && (auto.target < auto.min || auto.target > auto.max)) auto.target = null;
+    auto.armedFrom = null;
+    auto.hurry = false;
     emit();
-    if (!wasOn) autoTick().catch(() => {});
-    else scheduleAuto();
+    autoTick().catch(() => {});
     return snapshot().auto;
   }
 
@@ -2461,9 +2511,42 @@ function createDesk() {
           notes.push(page.autoDetail);
           continue;
         }
-        page.armedFrom = null;
-        page.target = null;
-        page.autoDetail = "Viewers " + visiting + ". Holding between " + multiAuto.min + " and " + multiAuto.max + ".";
+        const span = multiAuto.max - multiAuto.min;
+        const targetOk = typeof page.target === "number" && page.target >= multiAuto.min && page.target <= multiAuto.max;
+        if (!targetOk || visiting === page.target) {
+          let goal = multiAuto.min + Math.floor(Math.random() * (span + 1));
+          if (span > 0 && goal === visiting) {
+            goal = multiAuto.min + ((goal - multiAuto.min + 1 + Math.floor(Math.random() * span)) % (span + 1));
+          }
+          page.target = goal;
+        }
+        const move = page.target - visiting;
+        if (move === 0) {
+          page.armedFrom = null;
+          page.autoDetail = "Viewers " + visiting + ". Target " + page.target + ".";
+        } else if (page.armedFrom != null && ((move > 0 && visiting <= page.armedFrom) || (move < 0 && visiting >= page.armedFrom))) {
+          page.autoDetail = "Viewers are still " + visiting + ". Waiting for GMGN to show the last change toward " + page.target + ".";
+        } else if (move > 0) {
+          const cap = Math.min(12, Math.max(1, span === 0 ? 12 : Math.round(span * 0.4)));
+          const room = Math.max(0, multiAuto.max - visiting);
+          const ids = openMultiWallets(page, Math.min(move, cap, room), opening.length);
+          opening.push(...ids);
+          if (ids.length) page.armedFrom = visiting;
+          page.autoDetail = "Viewers " + visiting + ". Target " + page.target + ". Opening " + ids.length + " pages.";
+        } else {
+          const cap = Math.min(12, Math.max(1, span === 0 ? 12 : Math.round(span * 0.4)));
+          const safe = Math.max(0, visiting - multiAuto.min);
+          const close = Math.min(-move, cap, safe);
+          if (page.armedFrom != null && visiting >= page.armedFrom) {
+            page.autoDetail = "Viewers are still " + visiting + ". Waiting for GMGN to show the last change toward " + page.target + ".";
+          } else {
+            const closed = close > 0 ? closeMultiWallets(page, close) : 0;
+            if (closed) page.armedFrom = visiting;
+            page.autoDetail = closed
+              ? "Viewers " + visiting + ". Target " + page.target + ". Closed " + closed + " pages."
+              : "Viewers " + visiting + ". Target " + page.target + ".";
+          }
+        }
         notes.push(page.autoDetail);
       }
       multiAuto.hurry = multiPages.some((page) => typeof page.lastVisiting === "number" && page.lastVisiting < multiAuto.min);
@@ -2501,9 +2584,12 @@ function createDesk() {
     adoptMultiAutoPages(body.pages);
     multiAuto.on = true;
     multiAuto.detail = wasOn ? "Multi auto updated." : "Multi auto is on.";
+    for (const page of multiPages) {
+      if (typeof page.target === "number" && (page.target < multiAuto.min || page.target > multiAuto.max)) page.target = null;
+      page.armedFrom = null;
+    }
     emit();
-    if (!wasOn) multiAutoTick().catch(() => {});
-    else scheduleMultiAuto();
+    multiAutoTick().catch(() => {});
     return snapshot().multiAuto;
   }
 
