@@ -515,11 +515,20 @@ function createDesk() {
     return Math.round(os.freemem() / 1048576);
   }
 
-  function ramFit(extraOpen) {
+  function ramFit() {
     const free = freeRamMb();
-    const already = liveCount() + (extraOpen || 0);
-    const room = Math.max(0, Math.floor((free - RAM_RESERVE_MB) / VISIT_MB) - already);
+    const room = Math.max(0, Math.floor((free - RAM_RESERVE_MB) / VISIT_MB));
     return { freeMb: free, fit: room };
+  }
+
+  function randomTarget(min, max, avoid) {
+    const blocked = new Set((avoid || []).filter((value) => typeof value === "number"));
+    const choices = [];
+    for (let value = min; value <= max; value += 1) {
+      if (!blocked.has(value)) choices.push(value);
+    }
+    const pool = choices.length ? choices : [min];
+    return pool[crypto.randomInt(pool.length)];
   }
 
   function assertRam(count) {
@@ -2230,12 +2239,21 @@ function createDesk() {
       auto.shortSince = 0;
       const span = auto.max - auto.min;
       const targetOk = typeof auto.target === "number" && auto.target >= auto.min && auto.target <= auto.max;
-      if (!targetOk || visiting === auto.target) {
-        let goal = auto.min + Math.floor(Math.random() * (span + 1));
-        if (span > 0 && goal === visiting) {
-          goal = auto.min + ((goal - auto.min + 1 + Math.floor(Math.random() * span)) % (span + 1));
-        }
-        auto.target = goal;
+      if (targetOk && visiting !== auto.target && auto.stuckCount === visiting && auto.stuckTarget === auto.target) {
+        auto.stuckTicks = (auto.stuckTicks || 0) + 1;
+      } else {
+        auto.stuckTicks = 0;
+      }
+      auto.stuckCount = visiting;
+      auto.stuckTarget = auto.target;
+      if (!targetOk || visiting === auto.target || auto.stuckTicks >= 2) {
+        auto.target = randomTarget(auto.min, auto.max, [visiting, auto.target]);
+        auto.stuckTicks = 0;
+        auto.armedFrom = null;
+      }
+      if (auto.target > visiting && ramFit().fit < 1 && visiting > auto.min) {
+        auto.target = randomTarget(auto.min, visiting - 1, [visiting, auto.target]);
+        auto.armedFrom = null;
       }
       auto.aim = "target";
       const move = auto.target - visiting;
@@ -2318,6 +2336,7 @@ function createDesk() {
     if (typeof auto.target === "number" && (auto.target < auto.min || auto.target > auto.max)) auto.target = null;
     auto.armedFrom = null;
     auto.hurry = false;
+    auto.stuckTicks = 0;
     emit();
     autoTick().catch(() => {});
     return snapshot().auto;
@@ -2513,12 +2532,21 @@ function createDesk() {
         }
         const span = multiAuto.max - multiAuto.min;
         const targetOk = typeof page.target === "number" && page.target >= multiAuto.min && page.target <= multiAuto.max;
-        if (!targetOk || visiting === page.target) {
-          let goal = multiAuto.min + Math.floor(Math.random() * (span + 1));
-          if (span > 0 && goal === visiting) {
-            goal = multiAuto.min + ((goal - multiAuto.min + 1 + Math.floor(Math.random() * span)) % (span + 1));
-          }
-          page.target = goal;
+        if (targetOk && visiting !== page.target && page.stuckCount === visiting && page.stuckTarget === page.target) {
+          page.stuckTicks = (page.stuckTicks || 0) + 1;
+        } else {
+          page.stuckTicks = 0;
+        }
+        page.stuckCount = visiting;
+        page.stuckTarget = page.target;
+        if (!targetOk || visiting === page.target || page.stuckTicks >= 2) {
+          page.target = randomTarget(multiAuto.min, multiAuto.max, [visiting, page.target]);
+          page.stuckTicks = 0;
+          page.armedFrom = null;
+        }
+        if (page.target > visiting && ramFit().fit < 1 && visiting > multiAuto.min) {
+          page.target = randomTarget(multiAuto.min, visiting - 1, [visiting, page.target]);
+          page.armedFrom = null;
         }
         const move = page.target - visiting;
         if (move === 0) {
